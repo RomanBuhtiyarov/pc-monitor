@@ -22,4 +22,11 @@ function parse(out) {
 const netstat = proto => new Promise(res => execFile('netstat', ['-ano', '-p', proto], { windowsHide: true, timeout: 5000, maxBuffer: 8e6 }, (e, out) => res(e ? '' : String(out))));
 const listening = async () => parse((await Promise.all([netstat('TCP'), netstat('TCPv6')])).join('\n'));
 
-module.exports = { parse, listening, POPULAR, DOCKER };
+// Pinned ports live in settings.json; whatever is stored there is cleaned before use (numbers 1-65535, no repeats, at most MAX_FAV).
+const MAX_FAV = 12;
+const validPort = p => Number.isInteger(p) && p >= 1 && p <= 65535;
+const cleanFavs = list => [...new Set((Array.isArray(list) ? list : []).filter(validPort))].slice(0, MAX_FAV);
+// The only address the app opens or copies for a port: this computer, plain http, a numeric port.
+const localUrl = port => validPort(port) ? `http://localhost:${port}` : null;
+
+module.exports = { parse, listening, POPULAR, DOCKER, MAX_FAV, cleanFavs, localUrl };

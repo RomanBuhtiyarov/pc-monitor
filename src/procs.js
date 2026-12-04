@@ -145,6 +145,14 @@ function findHog(list, cfg, prevAt, now) {
   return best;
 }
 
+// Name and project of any process of the last scan (used by the disk-load list), or null when it is unknown.
+let ctx = null;
+function lookup(pid) {
+  const p = ctx && ctx.all.get(pid); if (!p) return null;
+  const k = ctx.known.get(pid);
+  return { name: p.name, project: (k ? k.project : p.cmd ? (projectOf(p.cmd, ctx.roots, ctx.sessions) || {}).name : null) || null };
+}
+
 async function scan(cfg) {
   const prevAt = lastAt;
   const [list, nr, local, found] = await Promise.all([listProcesses(), notResponding(), llm.localModels(), ports.listening()]);
@@ -199,8 +207,9 @@ async function scan(cfg) {
   const gl = [...groups.values()].sort((a, b) => b.memMB - a.memMB);
   gl.forEach(g => { g.procs.sort((a, b) => b.memMB - a.memMB); g.cpu = +g.cpu.toFixed(1); });
   const suspects = procs.filter(p => p.flags.length).sort((a, b) => b.memMB - a.memMB);
+  ctx = { all: new Map(list.map(p => [p.pid, p])), known: new Map(procs.map(p => [p.pid, p])), roots, sessions };
   const top = procs.slice().sort((a, b) => b.memMB - a.memMB)[0] || null;
   return { groups: gl, suspects, sessions, llm: { tools, local }, browsers: Object.values(browsers), ports: portList(found, list, procs, roots, sessions), top, hog, at: Date.now() };
 }
 
-module.exports = { scan, portList, PROTECTED };
+module.exports = { scan, portList, lookup, PROTECTED };
