@@ -87,6 +87,8 @@ span.on{width:7px;height:7px;border-radius:50%;background:var(--ok)}span.off{wid
 .pn{display:inline-block;min-width:36px;font-variant-numeric:tabular-nums}
 .chip.pj{max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .net-pub{color:#ffd27a;white-space:nowrap}
+.ic{background:rgba(255,255,255,.08);color:#cbd5e1;padding:2px 5px;min-width:20px}.ic:hover{background:rgba(255,255,255,.2)}.ic.on{color:#ffd27a}
+.free{opacity:.6}
 /* Focus block */
 .fz{border-top:1px solid var(--line);padding-top:5px;display:flex;flex-direction:column;gap:3px;font-size:11px}
 .fr{display:flex;align-items:center;gap:6px;min-width:0}
@@ -285,12 +287,24 @@ function usageBlock(us, bud) {
   }
   return h + '</div>';
 }
-let keyMsg = '', lastD = null, portsAll = false;
-function portsBlock(list) {   // listening TCP ports: dev tools and popular ports by default
-  list = list || [];
-  const rows = portsAll ? list : list.filter(p => p.dev);
-  const row = p => `<div class="p"><span class="nm" title="${esc(p.name)} · PID ${p.pid}"><b class="pn">${p.port}</b> ${esc(p.name)}<small>${p.pid}${p.ageMin != null ? ' · ' + fmtAge(p.ageMin) : ''}${p.memMB != null ? ' · ' + fmtMem(p.memMB) : ''}</small></span>${p.project ? `<span class="chip pj" title="${esc(p.project)}">${esc(p.project)}</span>` : ''}<span class="${p.public ? 'net-pub' : 'v'}" title="${p.public ? 'Принимает подключения не только с этого компьютера (доступ может ограничивать брандмауэр)' : 'Принимает подключения только с этого компьютера'}">${p.public ? 'из сети' : 'этот ПК'}</span>${p.lock ? `<span class="v" title="Из программы не завершается: ${esc(p.lock)}">🔒</span>` : `<button data-pid="${p.pid}" data-port="${p.port}" data-name="${esc(p.name)}" data-mem="${p.memMB}" data-proj="${esc(p.project || '')}" title="Завершить процесс на порту ${p.port}">✕</button>`}</div>`;
-  return `<h4>Занятые порты (${rows.length}${portsAll ? '' : ' из ' + list.length})</h4><div class="grp">${rows.map(row).join('') || '<div class="empty">Портов инструментов разработки не занято</div>'}<div class="ss"><button class="gh" data-portsall="1">${portsAll ? 'Только разработка' : 'Показать все'}</button></div></div>`;
+let keyMsg = '', lastD = null, portsAll = false, portMsg = '';
+function portsBlock(list, favs) {   // listening TCP ports: pinned ones first, then dev tools and popular ports (or all)
+  list = list || []; favs = favs || [];
+  const fav = new Set(favs);
+  const star = p => `<button class="ic${fav.has(p) ? ' on' : ''}" data-fav="${p}" data-on="${fav.has(p) ? '' : '1'}" title="${fav.has(p) ? 'Открепить порт' : 'Закрепить порт: всегда показывать сверху'}">${fav.has(p) ? '★' : '☆'}</button>`;
+  const row = p => `<div class="p"><span class="nm" title="${esc(p.name)} · PID ${p.pid}"><b class="pn">${p.port}</b> ${esc(p.name)}<small>${p.pid}${p.ageMin != null ? ' · ' + fmtAge(p.ageMin) : ''}${p.memMB != null ? ' · ' + fmtMem(p.memMB) : ''}</small></span>${p.project ? `<span class="chip pj" title="${esc(p.project)}">${esc(p.project)}</span>` : ''}<span class="${p.public ? 'net-pub' : 'v'}" title="${p.public ? 'Принимает подключения не только с этого компьютера (доступ может ограничивать брандмауэр)' : 'Принимает подключения только с этого компьютера'}">${p.public ? 'из сети' : 'этот ПК'}</span>${star(p.port)}<button class="ic" data-open="${p.port}" title="Открыть http://localhost:${p.port} в браузере (программа не проверяет, что на порту веб-сервер)">↗</button><button class="ic" data-copy="${p.port}" title="Копировать http://localhost:${p.port}">⧉</button>${p.lock ? `<span class="v" title="Из программы не завершается: ${esc(p.lock)}">🔒</span>` : `<button data-pid="${p.pid}" data-port="${p.port}" data-name="${esc(p.name)}" data-mem="${p.memMB}" data-proj="${esc(p.project || '')}" title="Завершить процесс на порту ${p.port}">✕</button>`}</div>`;
+  const free = p => `<div class="p free"><span class="nm"><b class="pn">${p}</b> <small>свободен</small></span>${star(p)}</div>`;
+  const pinned = [...favs].sort((a, b) => a - b).flatMap(fp => { const r = list.filter(p => p.port === fp); return r.length ? r.map(row) : [free(fp)]; });
+  const rest = (portsAll ? list : list.filter(p => p.dev)).filter(p => !fav.has(p.port));
+  const shown = list.filter(p => fav.has(p.port) || portsAll || p.dev).length;
+  return `<h4>Занятые порты (${shown}${portsAll ? '' : ' из ' + list.length})</h4><div class="grp">${pinned.join('')}${rest.map(row).join('') || (pinned.length ? '' : '<div class="empty">Портов инструментов разработки не занято</div>')}${portMsg ? `<div class="empty">${esc(portMsg)}</div>` : ''}<div class="ss"><button class="gh" data-portsall="1">${portsAll ? 'Только разработка' : 'Показать все'}</button></div></div>`;
+}
+// Which processes load the disk right now (panel only). Windows counts all I/O of a process, hence the note.
+function procIoBlock(pi) {
+  if (!pi) return '';
+  const row = r => `<div class="p"><span class="nm" title="${esc(r.name)} · PID ${r.pid}">${esc(r.name)}<small>${r.pid}</small></span>${r.project ? `<span class="chip pj" title="${esc(r.project)}">${esc(r.project)}</span>` : ''}<span class="v" title="Чтение / запись">↓${fmtB(r.read)} ↑${fmtB(r.write)}</span></div>`;
+  const body = pi.status === 'error' ? '<div class="empty">Нет данных: счётчики Windows недоступны</div>' : pi.status !== 'ok' ? '<div class="empty">Собираю данные…</div>' : pi.rows.length ? pi.rows.map(row).join('') : '<div class="empty">Диск почти не используется</div>';
+  return `<h4>Нагрузка на диск</h4><div class="grp">${body}<div class="empty" style="font-size:10px">↓ чтение, ↑ запись. Это весь ввод-вывод процесса (файлы, сеть, каналы): ориентир, а не точный замер диска.</div></div>`;
 }
 const money = v => '$' + v.toFixed(2);
 function spendBlock(sp, keys, bud) {
@@ -523,14 +537,15 @@ function render(d) {
   const sc = $('.scroll'), top = sc ? sc.scrollTop : 0;
   const fd = document.querySelector('details[data-k="focus"]'); if (fd) fzOpen = fd.open;
   const keep = {}; document.querySelectorAll('input[data-fi]').forEach(i => { keep[i.dataset.fi] = i.value; });   // typed-but-not-added text survives a refresh
-  $('#app').innerHTML = `<div class="card l${level}"><div class="hd"><span class="dot"></span>PC Monitor<small style="margin:0 auto 0 6px">v${esc(d.version || '')}</small><span class="x" id="x">✕</span></div>
+  $('#app').innerHTML = `<div class="card l${level}"><div class="hd"><span class="dot"></span>PC Monitor<small style="margin:0 auto 0 6px">v${esc(d.version || '')}${d.update ? ` <button class="ic on" data-upd="1" title="Открыть страницу релиза в браузере">доступна ${esc(d.update)}</button>` : ''}</small><span class="x" id="x">✕</span></div>
   <div class="status">${STATUS[level]}${level ? ' — ' + esc(worst.name) + ' ' + worst.v.toFixed(0) + '%' : ''} · RAM ${s.ramUsedGB.toFixed(1)} / ${s.ramTotalGB.toFixed(0)} ГБ</div>
   <div class="grid">${m}</div>
   <div class="net"><span>↓ <em>${fmtB(s.rx)}</em></span><span>↑ <em>${fmtB(s.tx)}</em></span></div>
   <div class="scroll">${focusBlock(d.focus, open)}${!a ? '<div class="empty">Сканирую процессы…</div>' : `
     ${sus.length ? `<h4>Подозрительные (${sus.length})</h4><div class="grp sus">${sus.map(proc).join('')}</div>` : ''}
-    ${portsBlock(a.ports)}
-    ${a.llm && (a.llm.tools.length || a.llm.local.length) ? `<h4>LLM: инструменты и модели</h4><div class="grp">
+    ${procIoBlock(d.procio)}
+    ${portsBlock(a.ports, c.favPorts)}
+    ${a.llm &&(a.llm.tools.length || a.llm.local.length) ? `<h4>LLM: инструменты и модели</h4><div class="grp">
       ${a.llm.local.map(m => `<div class="ss"><span class="on"></span><span class="nm" title="${esc(m.model)}">${esc(m.runtime === 'ollama' ? 'Ollama' : 'LM Studio')} · ${esc(m.model)}</span><span class="v">${m.sizeMB ? fmtMem(m.sizeMB) + (m.vramMB ? ' (GPU ' + fmtMem(m.vramMB) + ')' : '') : 'загружена'}${m.expiresInMin != null ? ' · ещё ' + m.expiresInMin + 'м' : ''}</span>${m.runtime === 'ollama' ? `<button data-unload="${esc(m.model)}" data-rt="ollama">Выгрузить</button>` : ''}</div>`).join('')}
       ${a.llm.tools.map(t => `<div class="ss"><span class="nm">${esc(t.label)}<small style="color:var(--mut);margin-left:4px">${esc(t.kind)}</small></span><span class="v">${t.procs} проц. · ${fmtMem(t.memMB)} · ${t.cpu}% · ${fmtAge(t.ageMin)}</span></div>`).join('')}</div>` : ''}
     ${speedBlock(d.speedtest)}
@@ -631,6 +646,11 @@ document.addEventListener('click', async e => {
   const u = e.target.closest('button[data-unload]');
   if (u) { u.disabled = true; const r = await api.unloadModel({ runtime: u.dataset.rt, model: u.dataset.unload }); u.textContent = r.ok ? '✓' : '!'; u.title = r.msg; return; }
   if (e.target.closest('button[data-portsall]')) { portsAll = !portsAll; if (lastD) render(lastD); return; }
+  if (e.target.closest('button[data-upd]')) { api.openUpdate(); return; }
+  const fv = e.target.closest('button[data-fav]');
+  if (fv) { const r = await api.portFav(+fv.dataset.fav, !!fv.dataset.on); if (!r.ok) { portMsg = r.msg; setTimeout(() => { portMsg = ''; if (lastD) render(lastD); }, 5000); if (lastD) render(lastD); } return; }
+  const po = e.target.closest('button[data-open]'); if (po) { api.portOpen(+po.dataset.open); return; }
+  const pc = e.target.closest('button[data-copy]'); if (pc) { const r = await api.portCopy(+pc.dataset.copy); pc.textContent = r.ok ? '✓' : '!'; return; }
   const b = e.target.closest('button[data-pid]'); if (!b) return;
   b.disabled = true;
   const r = await api.kill({ pid: +b.dataset.pid, name: b.dataset.name, memMB: +b.dataset.mem, project: b.dataset.proj, cpu: b.dataset.cpu ? +b.dataset.cpu : undefined, port: b.dataset.port ? +b.dataset.port : undefined });

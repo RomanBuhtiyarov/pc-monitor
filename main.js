@@ -1,21 +1,23 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, dialog, Notification, shell, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, dialog, Notification, shell, powerMonitor, clipboard } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const { execFile } = require('child_process');
 const si = require('systeminformation');
-const { scan, PROTECTED } = require('./src/procs');
+const { scan, lookup, PROTECTED } = require('./src/procs');
 const usage = require('./src/usage');
 const providers = require('./src/providers');
 const speedtest = require('./src/speedtest');
 const focus = require('./src/focus');
 const ports = require('./src/ports');
 const disk = require('./src/disk');
+const diskproc = require('./src/diskproc');
+const update = require('./src/update');
 
 app.disableHardwareAcceleration();           // fewer GPU-process resources
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64');
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('local.pcmonitor');
 
-const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
+const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
 let cfgFile, cfg = { ...DEFAULTS };
 const saveCfg = () => { try { fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2)); } catch {} };
 
@@ -84,8 +86,23 @@ const boot = { metrics: false, disk: false, gpu: false, procs: false };   // fir
 const booted = k => { if (!boot[k]) { boot[k] = true; broadcast(); } };
 // what the speed indicator shows; typeperf runs only while the disk is selected and the widget is on screen
 const speedSrc = () => cfg.speedSrc === 'disk' ? 'disk' : 'net';
-const syncDisk = () => disk.sync(speedSrc() === 'disk' && visible(widget));
-const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc() } }); };
+const syncDisk = () => { disk.sync(speedSrc() === 'disk' && visible(widget)); diskproc.sync(visible(panel)); };   // the per-process disk load runs only while the panel is open
+// a newer release found by the last check (the stored answer is checked again against the running version)
+const updateNow = () => { const i = cfg.updateInfo; return i && update.newer(i.version, app.getVersion()) && update.safeUrl(i.url) ? i : null; };
+const openUpdate = () => { const i = updateNow(); if (i) shell.openExternal(i.url).catch(() => {}); };
+async function updateTick(force) {
+  if (cfg.updateCheck === false || (!force && Date.now() - (cfg.updateAt || 0) < update.EVERY_MS)) return;
+  const r = await update.check();
+  if (!r.ok || cfg.updateCheck === false) return;   // no connection: try again at the next hourly pass
+  cfg.updateAt = Date.now(); cfg.updateInfo = r.info; saveCfg();
+  const i = updateNow();
+  if (i && cfg.updateSeen !== i.version) {   // one notification per new version
+    cfg.updateSeen = i.version; saveCfg();
+    const n = new Notification({ title: 'Доступна новая версия', body: `PC Monitor ${i.version} — нажмите, чтобы открыть страницу релиза.` }); n.on('click', openUpdate); n.show();
+  }
+  broadcast();
+}
+const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, procio: visible(panel) ? { status: diskproc.state.status, rows: diskproc.top(diskproc.state.rows, lookup) } : null, update: (updateNow() || {}).version || null, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc(), favPorts: ports.cleanFavs(cfg.favPorts), updateCheck: cfg.updateCheck !== false } }); };
 
 // CPU, RAM, network and disk must not go through PowerShell: on a busy PC those queries can hang for tens of seconds
 // and freeze the whole loop (empty CPU graph, 0 B/s). RAM and disk come from Node, network totals from netstat.
@@ -148,9 +165,9 @@ function togglePanel() {
   const x = Math.max(wa.x + 4, Math.min(b.x + b.width / 2 - W / 2, wa.x + wa.width - W - 4)), y = wa.y + wa.height - h - 8;
   panel = new BrowserWindow({ width: W, height: h, x: Math.round(x), y: Math.round(y), frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, show: false, webPreferences: webPrefs });
   panel.loadFile(path.join(__dirname, 'src', 'index.html'), { query: { view: 'panel' } });
-  panel.once('ready-to-show', () => { panel.show(); panel.focus(); scanTick(); usage.refresh().then(broadcast).catch(() => {}); providers.refresh(false).then(broadcast).catch(() => {}); });
+  panel.once('ready-to-show', () => { panel.show(); panel.focus(); syncDisk(); scanTick(); usage.refresh().then(broadcast).catch(() => {}); providers.refresh(false).then(broadcast).catch(() => {}); });
   panel.on('blur', () => { if (panel && !panel.isDestroyed() && !killing) panel.close(); });
-  panel.on('closed', () => { panel = null; });   // renderer freed when closed
+  panel.on('closed', () => { panel = null; syncDisk(); });   // renderer freed when closed; the per-process disk counters stop with it
 }
 function setWidget(on) {
   cfg.widget = on; saveCfg();
@@ -172,6 +189,7 @@ const focusMenu = () => { const o = focus.opts(cfg); return [['phrase', 'Мот�
 function buildMenu() {
   return Menu.buildFromTemplate([
     { label: `PC Monitor v${app.getVersion()}`, enabled: false },
+    ...(updateNow() ? [{ label: `Доступна версия ${updateNow().version} — открыть страницу`, click: openUpdate }] : []),
     { type: 'separator' },
     { label: 'Показать детали', click: togglePanel },
     { label: 'Показать виджет', click: () => setWidget(true) },
@@ -180,6 +198,7 @@ function buildMenu() {
     ...focusMenu(),
     { label: 'Блок «Фокус»', type: 'checkbox', checked: focus.opts(cfg).enabled, click: i => setFocusOpt('enabled', i.checked) },
     { label: 'Автозапуск с Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: i => app.setLoginItemSettings({ openAtLogin: i.checked }) },
+    { label: 'Проверять обновления', type: 'checkbox', checked: cfg.updateCheck !== false, click: i => { cfg.updateCheck = i.checked; saveCfg(); if (i.checked) updateTick(true); broadcast(); } },
     { label: 'Открыть файл настроек (пороги)', click: () => shell.openPath(cfgFile) },
     { type: 'separator' },
     { label: 'Выход', click: () => app.quit() },
@@ -258,6 +277,17 @@ ipcMain.handle('speed-source', (_e, src) => {
   cfg.speedSrc = src; saveCfg(); syncDisk(); broadcast();
   return { ok: true };
 });
+// Ports: only this computer's address with a numeric port is ever opened or copied; pinned ports are cleaned and capped.
+ipcMain.handle('port-open', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; shell.openExternal(u).catch(() => {}); return { ok: true }; });
+ipcMain.handle('port-copy', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; clipboard.writeText(u); return { ok: true }; });
+ipcMain.handle('port-fav', (_e, { port, on } = {}) => {
+  if (!ports.localUrl(port)) return { ok: false, msg: 'Неверный порт' };
+  let next = ports.cleanFavs(cfg.favPorts).filter(p => p !== port);
+  if (on) { if (next.length >= ports.MAX_FAV) return { ok: false, msg: `Можно закрепить не больше ${ports.MAX_FAV} портов` }; next.push(port); }
+  cfg.favPorts = next; saveCfg(); broadcast();
+  return { ok: true };
+});
+ipcMain.handle('open-update', () => { openUpdate(); return { ok: true }; });
 ipcMain.handle('scan-interval', (_e, sec) => {
   if (!SCAN_STEPS.includes(sec)) return { ok: false };
   cfg.scanSec = sec; saveCfg(); broadcast();
@@ -296,8 +326,9 @@ app.whenReady().then(() => {
   providers.init(app.getPath('userData'));
   const spendLoop = () => providers.refresh(false).then(broadcast).catch(() => {}).finally(() => setTimeout(spendLoop, visible(panel) ? 5 * 60e3 : 30 * 60e3));
   setTimeout(spendLoop, 15000);   // first full pass of the logs runs in the background shortly after start
+  setTimeout(() => updateTick(false), 20000); setInterval(() => updateTick(false), 3600e3);   // asks GitHub at most once a day (an hourly pass retries after a failure)
 });
 app.on('window-all-closed', e => e.preventDefault());   // live in the tray
 app.on('second-instance', togglePanel);
-app.on('before-quit', () => { usage.save(); disk.stop(); });
-process.on('exit', () => disk.stop());
+app.on('before-quit', () => { usage.save(); disk.stop(); diskproc.stop(); });
+process.on('exit', () => { disk.stop(); diskproc.stop(); });
