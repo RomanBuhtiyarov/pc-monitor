@@ -212,4 +212,6 @@ async function scan(cfg) {
   return { groups: gl, suspects, sessions, llm: { tools, local }, browsers: Object.values(browsers), ports: portList(found, list, procs, roots, sessions), top, hog, at: Date.now() };
 }
 
-module.exports = { scan, portList, lookup, PROTECTED };
+// every process of the last scan, for the check whether the disk counters know all of them
+const snapshot = () => ctx ? [...ctx.all.values()].map(p => ({ pid: p.pid, name: p.name, parentPid: p.parentPid })) : [];
+module.exports = { scan, portList, lookup, snapshot, PROTECTED };

@@ -2,7 +2,7 @@ const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, dialog, No
 const path = require('path'), fs = require('fs'), os = require('os');
 const { execFile } = require('child_process');
 const si = require('systeminformation');
-const { scan, lookup, PROTECTED } = require('./src/procs');
+const { scan, lookup, snapshot, PROTECTED } = require('./src/procs');
 const usage = require('./src/usage');
 const providers = require('./src/providers');
 const speedtest = require('./src/speedtest');
@@ -11,13 +11,14 @@ const ports = require('./src/ports');
 const disk = require('./src/disk');
 const diskproc = require('./src/diskproc');
 const update = require('./src/update');
+const history = require('./src/history');
 
 app.disableHardwareAcceleration();           // fewer GPU-process resources
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64');
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('local.pcmonitor');
 
-const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
+const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], history: true, updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
 let cfgFile, cfg = { ...DEFAULTS };
 const saveCfg = () => { try { fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2)); } catch {} };
 
@@ -77,6 +78,12 @@ function maybeNotify() {
   const t = analysis && analysis.top;
   new Notification({ title: `Перегрузка: ${worst.name} ${worst.v.toFixed(0)}%`, body: t ? `Больше всего памяти: ${t.name} (${t.memMB} МБ)${t.project ? ' — ' + t.project : ''}. Откройте PC Monitor.` : 'Откройте PC Monitor, чтобы увидеть детали.' }).show();
 }
+// the process to blame while the PC is loaded (name only), taken from the last scan: no extra queries
+function heavyName() {
+  if (!analysis) return null;
+  if (stats.cpu >= cfg.warn) { let b = null; for (const g of analysis.groups || []) for (const p of g.procs) if (!b || p.cpu > b.cpu) b = p; if (b && b.cpu > 0) return b.name; }
+  return stats.ram >= cfg.warn && analysis.top ? analysis.top.name : null;
+}
 const visible = w => w && !w.isDestroyed() && w.isVisible();
 function focusRemind() {   // once a day, only when something is urgent; no extra timers (rides on the metrics loop)
   const done = focus.tick(), t = done || focus.reminder(cfg); if (!t) return;
@@ -102,7 +109,7 @@ async function updateTick(force) {
   }
   broadcast();
 }
-const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, procio: visible(panel) ? { status: diskproc.state.status, rows: diskproc.top(diskproc.state.rows, lookup) } : null, update: (updateNow() || {}).version || null, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc(), favPorts: ports.cleanFavs(cfg.favPorts), updateCheck: cfg.updateCheck !== false } }); };
+const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, procio: visible(panel) ? { status: diskproc.state.status, rows: diskproc.top(diskproc.state.rows, lookup) } : null, update: (updateNow() || {}).version || null, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc(), favPorts: ports.cleanFavs(cfg.favPorts), history: cfg.history !== false, updateCheck: cfg.updateCheck !== false } }); };
 
 // CPU, RAM, network and disk must not go through PowerShell: on a busy PC those queries can hang for tens of seconds
 // and freeze the whole loop (empty CPU graph, 0 B/s). RAM and disk come from Node, network totals from netstat.
@@ -118,6 +125,7 @@ async function fastTick() {
     stats.cpu = l.currentLoad; stats.ram = used / total * 100; stats.ramUsedGB = used / 2 ** 30; stats.ramTotalGB = total / 2 ** 30;
     if (n) { if (netPrev) { const sec = (n.t - netPrev.t) / 1000; stats.rx = rate(n.rx, netPrev.rx, sec); stats.tx = rate(n.tx, netPrev.tx, sec); } netPrev = n; }
     syncDisk();
+    history.record({ cpu: stats.cpu, ram: stats.ram, rx: stats.rx, tx: stats.tx, disk: stats.disk, gpu: stats.gpu, top: heavyName() }); history.flush();   // one more sample into the minute average; written to disk every 5 min
     statsSeq++; if (statsSeq >= 2) boot.metrics = true;   // two samples: network speed and the CPU graph need both
     prevLevel = level; evaluate(); updateTray(); maybeNotify(); focusRemind(); broadcast();
   } catch (e) { console.error(e); }
@@ -138,7 +146,7 @@ function gpuTick() {
 }
 async function scanTick() {
   if (scanning) return; scanning = true;
-  try { analysis = await scan(cfg); lastScan = Date.now(); broadcast(); } catch (e) { console.error(e); }
+  try { analysis = await scan(cfg); lastScan = Date.now(); diskproc.note(snapshot(), process.pid); broadcast(); } catch (e) { console.error(e); }
   scanning = false; booted('procs');
 }
 function scanLoop() { // 6s while panel is open, otherwise at the CPU scanner interval chosen in the widget
@@ -166,7 +174,7 @@ function togglePanel() {
   panel = new BrowserWindow({ width: W, height: h, x: Math.round(x), y: Math.round(y), frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, show: false, webPreferences: webPrefs });
   panel.loadFile(path.join(__dirname, 'src', 'index.html'), { query: { view: 'panel' } });
   panel.once('ready-to-show', () => { panel.show(); panel.focus(); syncDisk(); scanTick(); usage.refresh().then(broadcast).catch(() => {}); providers.refresh(false).then(broadcast).catch(() => {}); });
-  panel.on('blur', () => { if (panel && !panel.isDestroyed() && !killing) panel.close(); });
+  panel.on('blur', () => { if (panel && !panel.isDestroyed() && !killing && !process.env.PC_MONITOR_KEEP_PANEL) panel.close(); });   // the variable is set only by tools/test-live.js
   panel.on('closed', () => { panel = null; syncDisk(); });   // renderer freed when closed; the per-process disk counters stop with it
 }
 function setWidget(on) {
@@ -186,6 +194,15 @@ function ensureWidget(force) {
 function setFocusOpt(k, v) { const o = focus.opts(cfg); cfg.focus = { ...o, [k]: v, enabled: k === 'enabled' ? v : v || o.enabled }; saveCfg(); broadcast(); }
 // what the monitor shows: used by the tray menu and the widget's right-click menu
 const focusMenu = () => { const o = focus.opts(cfg); return [['phrase', 'Мотиватор дня'], ['frogs', 'Съесть лягушку'], ['goals', 'Цели дня'], ['lang', 'Изучаем язык'], ['habits', 'Привычки']].map(([k, label]) => ({ label, type: 'checkbox', checked: o.enabled && o[k], click: i => setFocusOpt(k, i.checked) })); };
+// the history is switched off together with the question what to do with what has been collected
+function setHistory(on) {
+  cfg.history = on; saveCfg(); history.setEnabled(on);
+  if (!on && history.count()) {
+    const r = dialog.showMessageBoxSync({ type: 'question', buttons: ['Удалить накопленное', 'Оставить'], defaultId: 1, cancelId: 1, title: 'История нагрузки', message: 'История больше не записывается.', detail: 'Удалить уже накопленную историю (файл history.json)?' });
+    if (r === 0) history.clear();
+  }
+  broadcast();
+}
 function buildMenu() {
   return Menu.buildFromTemplate([
     { label: `PC Monitor v${app.getVersion()}`, enabled: false },
@@ -198,6 +215,7 @@ function buildMenu() {
     ...focusMenu(),
     { label: 'Блок «Фокус»', type: 'checkbox', checked: focus.opts(cfg).enabled, click: i => setFocusOpt('enabled', i.checked) },
     { label: 'Автозапуск с Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: i => app.setLoginItemSettings({ openAtLogin: i.checked }) },
+    { label: 'Сохранять историю нагрузки', type: 'checkbox', checked: cfg.history !== false, click: i => setHistory(i.checked) },
     { label: 'Проверять обновления', type: 'checkbox', checked: cfg.updateCheck !== false, click: i => { cfg.updateCheck = i.checked; saveCfg(); if (i.checked) updateTick(true); broadcast(); } },
     { label: 'Открыть файл настроек (пороги)', click: () => shell.openPath(cfgFile) },
     { type: 'separator' },
@@ -279,6 +297,7 @@ ipcMain.handle('speed-source', (_e, src) => {
 });
 // Ports: only this computer's address with a numeric port is ever opened or copied; pinned ports are cleaned and capped.
 ipcMain.handle('port-open', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; shell.openExternal(u).catch(() => {}); return { ok: true }; });
+ipcMain.handle('history-get', (_e, period) => history.get(Number(period)) || { period: 0, win: 0, from: 0, points: [] });
 ipcMain.handle('port-copy', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; clipboard.writeText(u); return { ok: true }; });
 ipcMain.handle('port-fav', (_e, { port, on } = {}) => {
   if (!ports.localUrl(port)) return { ok: false, msg: 'Неверный порт' };
@@ -319,6 +338,7 @@ app.whenReady().then(() => {
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => setTimeout(ensureWidget, 1000));
   fastTick(); diskTick(); gpuTick(); scanTick(); setTimeout(scanLoop, 3000);
   usage.init(app.getPath('userData')); focus.init(app.getPath('userData'));
+  history.init(app.getPath('userData')); history.setEnabled(cfg.history !== false);
   const usageLoop = () => usage.refresh().then(broadcast).catch(() => {}).finally(() => setTimeout(usageLoop, visible(panel) ? 30000 : 300000));
   setTimeout(usageLoop, 10000);
   speedFile = path.join(app.getPath('userData'), 'speedtests.json');
@@ -330,5 +350,5 @@ app.whenReady().then(() => {
 });
 app.on('window-all-closed', e => e.preventDefault());   // live in the tray
 app.on('second-instance', togglePanel);
-app.on('before-quit', () => { usage.save(); disk.stop(); diskproc.stop(); });
-process.on('exit', () => { disk.stop(); diskproc.stop(); });
+app.on('before-quit', () => { usage.save(); history.flush(true); disk.stop(); diskproc.stop(); });
+process.on('exit', () => { disk.stop(); diskproc.stop(); history.flush(true); });

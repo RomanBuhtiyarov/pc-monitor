@@ -1,5 +1,6 @@
 // Logic test for the port list and the disk counters: node tools/test-monitor.js
 const assert = require('assert');
+const fs = require('fs');
 const ports = require('../src/ports');
 const disk = require('../src/disk');
 const { portList } = require('../src/procs');
@@ -63,6 +64,61 @@ assert.deepStrictEqual(diskproc.makeParser()('"12/04/2026 10:00:04.000","1"\r\n'
 }
 const shown = diskproc.top([{ pid: 300, name: 'robocopy', read: 2e7, write: 1e6 }, { pid: 200, name: 'chrome', read: 5e4, write: 2e4 }], pid => pid === 300 ? { name: 'robocopy.exe', project: 'semi' } : null);
 assert.deepStrictEqual(shown, [{ pid: 300, name: 'robocopy.exe', project: 'semi', read: 2e7, write: 1e6 }], 'below 100 KB/s is hidden, names and projects come from the scan');
+
+// a process that typeperf does not know yet is a reason to restart it; the app's own helpers and tools are not
+assert.deepStrictEqual([...got[0].pids].sort((a, b) => a - b), [100, 200, 300], 'the parser keeps every pid of the row');
+const seen = new Set([100, 200, 300]);
+const lst = [{ pid: 100, name: 'chrome.exe', parentPid: 1 }, { pid: 500, name: 'robocopy.exe', parentPid: 1 }, { pid: 501, name: 'powershell.exe', parentPid: 1 }, { pid: 502, name: 'node.exe', parentPid: 77 }, { pid: 77, name: 'electron.exe', parentPid: 1 }, { pid: 3, name: 'x', parentPid: 1 }];
+assert.deepStrictEqual(diskproc.fresh(lst, seen, 77), [500], 'only unknown, not own children / helpers / own process');
+assert.deepStrictEqual(diskproc.fresh([], seen, 77), []); assert.deepStrictEqual(diskproc.fresh(null, seen, 77), []);
+assert.strictEqual(diskproc.note(lst, 77), false, 'nothing runs, nothing to restart');
+// start budget: 10 s apart, three starts per 75 s
+assert.strictEqual(diskproc.wait([], 1e6), 0); assert.strictEqual(diskproc.wait([1e6 - 4000], 1e6), 6000);
+assert.strictEqual(diskproc.wait([1e6 - 50000, 1e6 - 30000, 1e6 - 12000], 1e6), 25000, 'three starts in the last minute: wait until the oldest leaves the window');
+assert.strictEqual(diskproc.wait([1e6 - 130000, 1e6 - 80000, 1e6 - 15000], 1e6), 0, 'old starts do not count');
+
+// history: minute points, windows for the panel, a 7 day limit, a damaged file, an atomic write
+const history = require('./../src/history'), os = require('os'), path = require('path');
+{
+  const M = history.MINUTE, t0 = Math.floor(Date.now() / M) * M - 3 * 3600e3;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pcm-hist-'));
+  try {
+    history.init(dir); assert.strictEqual(history.count(), 0);
+    // two minutes of samples: averages, maxima, the most frequent heavy process, a gap, then one more minute
+    history.record({ cpu: 10, ram: 50, rx: 100, tx: 10, disk: 40, gpu: null, top: null }, t0);
+    history.record({ cpu: 30, ram: 60, rx: 300, tx: 30, disk: 41, gpu: 20, top: 'chrome.exe' }, t0 + 2000);
+    history.record({ cpu: 20, ram: 55, rx: 200, tx: 20, disk: 41, gpu: 40, top: 'chrome.exe' }, t0 + 4000);
+    history.record({ cpu: 95, ram: 80, rx: 0, tx: 0, disk: 42, gpu: null, top: 'C:\\evil\\a|b.exe' }, t0 + M + 1000);
+    history.record({ cpu: 5, ram: 40, rx: 0, tx: 0, disk: 42, top: null }, t0 + 5 * M);   // minutes 2-4 are missing: a gap
+    assert.strictEqual(history.count(), 2, 'two minutes are finished, the third is still being collected');
+    const s1 = history.get(1, t0 + 5 * M + 1000);
+    const byT = Object.fromEntries(s1.points.map(p => [p.t, p]));
+    assert.deepStrictEqual([byT[t0].cpu, byT[t0].cpuMax, byT[t0].ram, byT[t0].ramMax, byT[t0].rx, byT[t0].gpu, byT[t0].top], [20, 30, 55, 60, 200, 30, 'chrome.exe']);
+    assert.strictEqual(byT[t0 + M].top, 'ab.exe', 'a path never reaches the file: only the file name is kept');
+    assert.deepStrictEqual(byT[t0 + 2 * M], { t: t0 + 2 * M }, 'a minute without data is an empty point: the graph breaks there');
+    assert.strictEqual(byT[t0 + 5 * M].cpu, 5, 'the unfinished minute is part of the answer');
+    assert.strictEqual(s1.points.length, 61, 'the 1 hour graph has one point per minute');
+    assert.strictEqual(history.get(6, t0 + 5 * M).win, 5 * M); assert.strictEqual(history.get(24, t0 + 5 * M).win, 15 * M); assert.strictEqual(history.get(168, t0 + 5 * M).win, 3600e3);
+    assert.strictEqual(history.get(5, t0), null, 'an unknown period is refused');
+    const s6 = history.get(6, t0 + 5 * M), data = s6.points.filter(p => p.cpu != null);
+    assert.strictEqual(Math.max(...data.map(p => p.cpuMax)), 95, 'a longer window keeps the highest maximum, not the average'); assert(data.length <= 2 && data.every(p => p.cpu <= p.cpuMax));
+    // writing: not at every point, atomic, and it comes back after a restart
+    assert.strictEqual(history.flush(false, Date.now()), false, 'no write before the interval has passed');
+    assert.strictEqual(history.flush(true), true); assert(!fs.existsSync(path.join(dir, 'history.json.tmp')));
+    history.init(dir); assert.strictEqual(history.count(), 3, 'the history survives a restart, with the minute that was in progress');
+    // 7 days: older points are dropped on load
+    const old = [Date.now() - 8 * 24 * 3600e3, 1, 1, 1, 1, 0, 0, 1, null, null], fine = [Date.now() - 3600e3, 1, 1, 1, 1, 0, 0, 1, null, null];
+    fs.writeFileSync(path.join(dir, 'history.json'), JSON.stringify({ v: 1, pts: [old, fine] }));
+    history.init(dir); assert.strictEqual(history.count(), 1);
+    // damaged files never throw and start an empty history
+    for (const bad of ['', '{', 'null', '{"v":2,"pts":[]}', '{"v":1,"pts":"x"}', '{"v":1,"pts":[[1,"a"],[null],5,{"t":1}]}']) { fs.writeFileSync(path.join(dir, 'history.json'), bad); history.init(dir); assert.strictEqual(history.count(), 0, 'damaged: ' + bad); }
+    assert(!history.validPoint([Date.now(), NaN, 1, 1, 1, 0, 0, 1, null, null]) && !history.validPoint([Date.now(), 1, 1, 1, 1, 0, 0, 1, null]));
+    // switched off: nothing is recorded; clear() removes the file
+    history.init(dir); history.setEnabled(false); history.record({ cpu: 1, ram: 1 }, t0); history.record({ cpu: 1, ram: 1 }, t0 + 2 * M); assert.strictEqual(history.count(), 0);
+    history.setEnabled(true); history.record({ cpu: 1, ram: 1 }, t0); history.record({ cpu: 1, ram: 1 }, t0 + 2 * M); history.flush(true); assert(fs.existsSync(path.join(dir, 'history.json')));
+    history.clear(); assert.strictEqual(history.count(), 0); assert(!fs.existsSync(path.join(dir, 'history.json')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 
 // update check: versions, pre-releases, and what may be opened
 assert(update.newer('0.13.0', '0.12.0') && update.newer('v0.100.0', '0.13.0') && update.newer('1.0.0', '0.99.99'));

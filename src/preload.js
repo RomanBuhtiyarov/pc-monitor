@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   portOpen: port => ipcRenderer.invoke('port-open', port),
   portCopy: port => ipcRenderer.invoke('port-copy', port),
   portFav: (port, on) => ipcRenderer.invoke('port-fav', { port, on }),
+  history: period => ipcRenderer.invoke('history-get', period),
   openUpdate: () => ipcRenderer.invoke('open-update'),
   focus: (type, p) => ipcRenderer.invoke('focus', { type, p }),
   focusSettings: p => ipcRenderer.invoke('focus-settings', p),
