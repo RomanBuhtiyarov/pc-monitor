@@ -12,6 +12,7 @@ html,body{height:100%;padding:0;background:transparent;overflow:hidden;font:12px
 .hd small{margin-left:auto;color:var(--mut);font-weight:400}
 .hd .ver{color:var(--mut);font-weight:400;font-size:10.5px}
 .row{display:grid;grid-template-columns:34px 1fr 40px;align-items:center;gap:8px}
+.row.sp{grid-template-columns:34px 1fr 58px}.row.sp i{font-size:10px;white-space:nowrap}.meter{display:flex;flex-direction:column;gap:6px;margin:4px 0}
 .row b{color:var(--mut);font-weight:500;font-size:11px}.row i{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
 .bar{height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
 .bar span{display:block;height:100%;width:0;border-radius:3px;background:var(--ok);transition:width .4s,background .3s}
@@ -21,7 +22,7 @@ html,body{height:100%;padding:0;background:transparent;overflow:hidden;font:12px
 .gauge{display:block;margin:0 auto}
 .gauge .t{fill:var(--mut);font-size:7px;text-anchor:middle}
 #nd,#nu{transition:transform 1.2s cubic-bezier(.2,.8,.2,1)}
-.ctl{display:flex;flex-wrap:nowrap;gap:3px;justify-content:space-between;margin-top:-1px;height:18px;white-space:nowrap}
+.ctl{display:flex;flex-wrap:wrap;gap:3px;row-gap:4px;justify-content:space-between;margin-top:-1px;min-height:18px;white-space:nowrap}
 .ctl button{white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:2px;height:18px}
 .ic{width:12px;height:12px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .seg{display:inline-flex;gap:2px}
@@ -92,6 +93,7 @@ span.on{width:7px;height:7px;border-radius:50%;background:var(--ok)}span.off{wid
 .hl{display:flex;flex-wrap:wrap;gap:3px 10px;font-size:10px;color:var(--mut);margin-top:3px}.hl i{display:inline-block;width:8px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
 #histTip{position:fixed;z-index:9;display:none;pointer-events:none;background:rgba(10,12,16,.96);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:10.5px;line-height:1.45;color:var(--fg);white-space:nowrap}
 #histTip b{color:var(--mut);font-weight:500}
+.hs{font-size:10.5px;line-height:1.45;color:var(--mut);margin-top:6px}.hs b{color:var(--fg);font-weight:600}
 .ic{background:rgba(255,255,255,.08);color:#cbd5e1;padding:2px 5px;min-width:20px}.ic:hover{background:rgba(255,255,255,.2)}.ic.on{color:#ffd27a}
 .free{opacity:.6}
 /* Focus block */
@@ -197,6 +199,11 @@ function barsSvg(bd, bu) {
   SRC[gSrc].bars.forEach(([p, l]) => { g += `<text class="t" x="${16 + p * BARW}" y="62" style="text-anchor:${p === 0 ? 'start' : p === 1 ? 'end' : 'middle'}">${l}</text>`; });
   return `<svg class="gauge" width="206" height="66" viewBox="0 0 200 64">${g}</svg>`;
 }
+// style "meter": the speed as progress bars in the same rows as CPU / RAM / GPU / disk (log scale, average of the last ~4.5 s)
+function meterHtml(bd, bu) {
+  const s = SRC[gSrc], row = (id, name, color, p, key) => `<div class="row sp"><b style="color:${color}">${name}</b><div class="bar" title="Шкала логарифмическая: ${s.bars[0][1]} … ${s.bars[2][1]}"><span id="${id}" style="width:${p * 100}%;background:${color};transition:width 1.2s cubic-bezier(.2,.8,.2,1)"></span></div><i>${fmtB(avgOf(key))}</i></div>`;
+  return `<div class="meter">${showD() ? row('bd', s.down, C_D, bd, 'rx') : ''}${showU() ? row('bu', s.up, C_U, bu, 'tx') : ''}</div>`;
+}
 // 12px line icons (currentColor) for the widget's control row
 const svgIcon = d => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${d}</svg>`;
 const IC = {
@@ -207,11 +214,12 @@ const IC = {
   duo: svgIcon('<path d="M1 11a3.2 3.2 0 0 1 6.4 0M4.2 11 5.6 8.8M8.6 11a3.2 3.2 0 0 1 6.4 0M11.8 11l1.4-2.2"/>'),
   graph: svgIcon('<path d="M1.5 11.5 5 7l3 2.5 3-5.5 3.5 4"/>'),
   bars: svgIcon('<path d="M2.5 5h11M2.5 11h6.5" stroke-width="2.6"/>'),
+  meter: svgIcon('<path d="M2 4.5h12M2 8h12M2 11.5h12" opacity=".4"/><path d="M2 4.5h8M2 8h5M2 11.5h10" stroke-width="2.2"/>'),
   test: svgIcon('<path d="M9 1.8 3.8 9H8l-1 5.2L12.2 7H8z"/>'),
   report: svgIcon('<path d="M4 2.5h8v11H4zM6 6h4M6 8.5h4M6 11h2.5"/>'),
 };
 const segBtns = (attr, sel, list) => `<span class="seg">${list.map(([v, h]) => `<button data-${attr}="${v}" title="${h}" aria-label="${h}" class="${sel === v ? 'on' : ''}">${IC[v]}</button>`).join('')}</span>`;
-const netControls = st => { const s = SRC[gSrc]; return `<div class="ctl">${segBtns('ch', gCh, [['both', s.both], ['rx', s.rx], ['tx', s.tx]])}${speedControls(st)}${segBtns('gs', gStyle, [['dial', 'Стрелка'], ['duo', `Два датчика: ${s.down.toLowerCase()} и ${s.up.toLowerCase()}`], ['graph', 'График'], ['bars', 'Полосы']])}</div>`; };
+const netControls = st => { const s = SRC[gSrc]; return `<div class="ctl">${segBtns('ch', gCh, [['both', s.both], ['rx', s.rx], ['tx', s.tx]])}${speedControls(st)}${segBtns('gs', gStyle, [['dial', 'Стрелка'], ['duo', `Два датчика: ${s.down.toLowerCase()} и ${s.up.toLowerCase()}`], ['graph', 'График'], ['bars', 'Полосы'], ['meter', 'Шкалы как у CPU и RAM']])}</div>`; };
 // speed row: current values with the "network / disk" switch between them
 function speedRow(s, io) {
   const sw = `<span class="seg srcsw">${[['net', 'Сеть', 'Скорость сети'], ['disk', 'Диск', 'Скорость дисков: чтение и запись']].map(([v, t, h]) => `<button data-src="${v}" class="${gSrc === v ? 'on' : ''}" title="${h}">${t}</button>`).join('')}</span>`;
@@ -342,13 +350,21 @@ function histGraph(d) {
   return `<svg class="hg" viewBox="0 0 ${W} ${H}" data-n="${n}" data-l="${L}" data-w="${W}" data-r="${R}">${grid}${line('cpuMax', HIST_COL.cpu, .3, 1)}${line('net', HIST_COL.net, .9, 1.2)}${line('disk', HIST_COL.disk, .9, 1.2)}${line('ram', HIST_COL.ram, .9, 1.2)}${line('cpu', HIST_COL.cpu, 1, 1.4)}${ticks}</svg>
   <div class="hl"><span><i style="background:${HIST_COL.cpu}"></i>CPU</span><span><i style="background:${HIST_COL.ram}"></i>RAM</span><span><i style="background:${HIST_COL.disk}"></i>Диск, заполнение</span><span><i style="background:${HIST_COL.net}"></i>Сеть (100% = ${esc(fmtB(netMax))})</span></div>`;
 }
+// "what happened in this period" in a line or two, from the main process
+function histSummary(s) {
+  if (!s) return '';
+  const long = histPeriod >= 24, bits = [`пик CPU ${s.peak.v}% в ${esc(histClock(s.peak.t, long))}`, `среднее CPU ${s.avg}%`];
+  if (s.top) bits.push(`чаще всего нагружал: <b>${esc(s.top.name)}</b> (${s.top.min} мин)`);
+  if (s.streak) bits.push(`дольше всего под нагрузкой: ${s.streak.min} мин подряд с ${esc(histClock(s.streak.from, long))}`);
+  return `<div class="hs">${bits.join(' · ')}</div>`;
+}
 function histBlock(on, isOpen) {
   const periods = [[1, '1 ч'], [6, '6 ч'], [24, '24 ч'], [168, '7 дн']];
   const head = `<details class="grp" data-k="hist" ${isOpen ? 'open' : ''}><summary><span class="n">История нагрузки</span><span class="m">${on === false ? 'выключена' : periods.find(p => p[0] === histPeriod)[1]}</span></summary>`;
   if (on === false) return '<h4>История</h4>' + head + '<div class="empty">История выключена. Включите «Сохранять историю нагрузки» в меню значка в трее.</div></details>';
   const seg = `<div class="seg" style="margin-top:6px">${periods.map(([p, t]) => `<button class="${p === histPeriod ? 'on' : ''}" data-hp="${p}">${t}</button>`).join('')}</div>`;
   const have = histData && histData.period === histPeriod && histData.points.some(p => p.cpu != null);
-  const body = !histData || histData.period !== histPeriod ? '<div class="empty">Загружаю…</div>' : have ? histGraph(histData) : '<div class="empty">Пока нет данных за этот период: история копится по минутам.</div>';
+  const body = !histData || histData.period !== histPeriod ? '<div class="empty">Загружаю…</div>' : have ? histSummary(histData.summary) + histGraph(histData) : '<div class="empty">Пока нет данных за этот период: история копится по минутам.</div>';
   return '<h4>История</h4>' + head + seg + body + '<div class="empty" style="font-size:10px">Хранится 7 суток на этом ПК (history.json): средние за минуту, без путей и командных строк.</div></details>';
 }
 // the tooltip lives outside #app, because the panel is redrawn every few seconds
@@ -499,6 +515,7 @@ function focusStrip(f) {   // compact sections for the always-on-screen widget
   if (o.frogs) h += sec('🐸 Съесть лягушку', `<span class="cnt" title="Помидоров сегодня">🍅 ${f.pomoToday}</span>`,
     (f.frogs.length ? f.frogs.map(x => `<div class="fr ${x.done ? 'dn' : ''}">${fzb('frogToggle', x.id, x.done ? '✓' : '', 'ck')}<span title="${esc(x.t)}">${esc(x.t)}</span>${frogCtl(f, x)}</div>`).join('') : '<div class="fr mt">лягушки не выбраны</div>')
     + (f.frogs.length < o.frogsMax ? '<div class="fr"><button class="gh" data-openpanel="1" title="Откроется панель: раздел «Фокус» → Съесть лягушку">＋ добавить лягушку</button></div>' : ''));
+  if (o.tasks && f.tasks && f.tasks.running) { const r = f.tasks.running; h += sec('⏱ Задача', `<span class="cnt">${tClock(f.tasks.tracked)} сегодня</span>`, `<div class="fr"><span title="${esc(r.t)}">▶ ${esc(r.t)} — ${tSec(Date.now() - r.since)}</span>${fzb('taskStop', r.id, '■', 'run', 'title="Остановить таймер"')}</div>`); }
   if (o.goals) h += sec('🎯 Цели дня', '', goalsBody(f));
   if (o.lang) { const g = f.habits.find(b => b.word); h += sec('🇩🇪 Изучаем язык', counter(f), `${wordCard(f)}${wordStat(f)}${g ? `<div class="hbs">${hbt(g)}</div>` : ''}`); }
   const other = o.habits ? f.habits.filter(b => !b.word) : [];
@@ -508,6 +525,31 @@ function focusStrip(f) {   // compact sections for the always-on-screen widget
   }
   if (fzMsg) h += `<div class="ph urg">${esc(fzMsg)}</div>`;
   else if (f.rec.urgent) h += `<div class="ph urg" title="${esc(f.rec.text)}">${esc(f.rec.text)}</div>`;
+  return h;
+}
+// ---- task tracker: tasks of the day with a timer, end-of-day list, export / import ----
+let taskMinFor = '', taskMsg = '';
+const tClock = ms => { const m = Math.round(ms / 60e3); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); };
+const tSec = ms => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600); return (h ? h + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60)) + ':' + String(s % 60).padStart(2, '0'); };
+function tasksBlock(f) {
+  const t = f.tasks; if (!t) return '';
+  let h = `<h4>Трекер задач · ${t.today.length} · сегодня ${tClock(t.tracked)}</h4>`;
+  h += t.carry.map(c => `<div class="ss"><span class="nm" style="white-space:normal">↩ ${esc(c.t)} <small style="color:var(--mut)">со вчера и раньше</small></span>${fzb('taskCarry', c.id, 'Сегодня', 'gh')}${fzb('taskRemove', c.id, '✕')}</div>`).join('');
+  if (t.carry.length > 1) h += `<div class="ss">${fzb('taskCarryAll', '', 'Все на сегодня', 'gh')}</div>`;
+  h += t.today.map(x => {
+    const ctl = x.done ? '' : x.running ? fzb('taskStop', x.id, '■ ' + tSec(Date.now() - f.tasks.running.since), 'run', 'title="Остановить таймер"') : fzb('taskStart', x.id, '▶', 'ok', 'title="Запустить таймер (остальные остановятся)"');
+    const min = x.done ? '' : taskMinFor === x.id
+      ? `<input data-fi="tmin" type="number" min="1" max="480" placeholder="мин" style="flex:0 0 52px"><button class="ok" data-tmin="${esc(x.id)}" title="Добавить минуты">+</button>`
+      : `<button class="gh" data-tminopen="${esc(x.id)}" title="Добавить минуты вручную">+мин</button>`;
+    return `<div class="ss ${x.done ? 'dn' : ''}">${fzb('taskToggle', x.id, x.done ? '✓' : '', 'ck')}${fzEd('task', x.id, x.t)}<span class="v" title="Сегодня / всего">${tClock(x.today)}${x.total > x.today ? ' <small style="color:var(--mut)">/ ' + tClock(x.total) + '</small>' : ''}</span>${ctl}${min}${fzDel('taskRemove', x.id)}</div>`;
+  }).join('');
+  h += addRow('task', 'Новая задача', 'taskAdd');
+  const left = t.today.length - t.doneCount;
+  h += `<div class="ss"><span class="nm" style="white-space:normal;color:var(--mut)">Итог дня: выполнено ${t.doneCount} из ${t.today.length}, ${tClock(t.tracked)}${t.later ? ' · на завтра: ' + t.later : ''}</span></div>`;
+  h += `<div class="ss">${left ? fzb('taskTomorrowAll', '', 'Невыполненные на завтра', 'gh') : ''}<button class="gh" data-tcopy="1" title="Список дня в буфер обмена">Скопировать итог</button></div>`;
+  h += `<div class="ss"><span class="nm" style="color:var(--mut)">Выгрузка</span><button class="gh" data-texp="json" title="Резервная копия всех задач">JSON</button><button class="gh" data-texp="csv:today">CSV сегодня</button><button class="gh" data-texp="csv:week">неделя</button><button class="gh" data-texp="csv:month">месяц</button><button class="gh" data-texp="csv:all">всё</button></div>`;
+  h += `<div class="ss"><span class="nm" style="color:var(--mut)">Загрузка</span><button class="gh" data-timp="json" title="Файл, выгруженный этим трекером">JSON</button><button class="gh" data-timp="txt" title="Текстовый файл: одна задача в строке">TXT</button></div>`;
+  if (taskMsg) h += `<div class="ss"><span class="nm" style="white-space:normal;color:var(--acc)">${esc(taskMsg)}</span></div>`;
   return h;
 }
 function focusBlock(f, open) {   // full block for the panel
@@ -525,6 +567,7 @@ function focusBlock(f, open) {   // full block for the panel
     if (f.frogs.length < o.frogsMax) h += addRow('frog', 'Самая неприятная задача на сегодня', 'frogAdd');
     h += `<div class="ss"><span class="nm" style="color:var(--mut)">Съедено за 7 дней: ${f.frogsWeek}</span></div>`;
   }
+  if (o.tasks) h += tasksBlock(f);
   if (o.lang) h += `<h4>Изучаем язык · выучено за день / месяц: ${f.learned.day}/${f.learned.month}</h4>${wordCard(f)}${wordStat(f)}`;
   if (o.habits) {
     h += '<h4>Привычки</h4>';
@@ -554,8 +597,8 @@ function focusSettings(f, open) {   // sits at the very bottom of the panel list
   const chk = (k, t) => `<label class="ss"><input type="checkbox" data-fset="${k}" ${o[k] ? 'checked' : ''} style="flex:none;width:14px"><span class="nm">${t}</span></label>`;
   const seg = (k, vals, unit) => `<div class="ss"><span class="nm">${unit[0]}</span><span class="seg">${vals.map(v => `<button class="${o[k] === v ? 'sel' : ''}" data-fsetv="${k}" data-v="${v}">${v}</button>`).join('')}</span></div>`;
   return `<details class="grp" data-k="fzset" ${open.has('fzset') ? 'open' : ''}><summary><span class="n">Настройки блока «Фокус»</span></summary>
-    ${chk('enabled', 'Показывать блок «Фокус»')}${chk('phrase', 'Мотиватор дня')}${chk('frogs', 'Съесть лягушку')}${chk('lang', 'Изучаем язык')}${chk('habits', 'Привычки')}${chk('goals', 'Цели дня')}${chk('notify', 'Напоминание (уведомление Windows)')}
-    ${seg('frogsMax', [1, 2, 3, 4, 5], ['Лягушек в день'])}${seg('newPerDay', [1, 3, 5, 10, 15, 20], ['Новых слов в день'])}${seg('remindHour', [10, 12, 14, 16, 18], ['Напоминать с, ч'])}</details>`;
+    ${chk('enabled', 'Показывать блок «Фокус»')}${chk('phrase', 'Мотиватор дня')}${chk('frogs', 'Съесть лягушку')}${chk('tasks', 'Трекер задач')}${chk('lang', 'Изучаем язык')}${chk('habits', 'Привычки')}${chk('goals', 'Цели дня')}${chk('notify', 'Напоминание (уведомление Windows)')}
+    ${seg('frogsMax', [1, 2, 3, 4, 5], ['Лягушек в день'])}${seg('newPerDay', [1, 3, 5, 10, 15, 20], ['Новых слов в день'])}${seg('remindHour', [10, 12, 14, 16, 18], ['Напоминать с, ч'])}${seg('endHour', [16, 17, 18, 19, 20, 21], ['Итог дня с, ч'])}${seg('taskIdleMin', [0, 5, 10, 15, 30], ['Стоп таймера без ввода, мин (0 — выкл)'])}</details>`;
 }
 const STATUS = ['Всё в порядке', 'Повышенная нагрузка', 'Перегрузка'];
 
@@ -575,13 +618,14 @@ function render(d) {
     const showSpeed = st.running || (st.result && ((reportOpen) || (st.result.at !== dismissedAt && Date.now() - st.result.at < 25000)));
     const sv = showSpeed ? speedView(st) : null;
     const pd = posOf(avgOf('rx')), pu = posOf(avgOf('tx'));
-    const ind = sv ? `<div class="res" data-dismiss="1">${sv.html}</div>` : gStyle === 'graph' ? graphSvg() : gStyle === 'bars' ? barsSvg(prevBD, prevBU) : gStyle === 'duo' ? duoSvg(prevD, prevU) : dialSvg(prevD, prevU);
+    const ind = sv ? `<div class="res" data-dismiss="1">${sv.html}</div>` : gStyle === 'graph' ? graphSvg() : gStyle === 'bars' ? barsSvg(prevBD, prevBU) : gStyle === 'meter' ? meterHtml(prevBD, prevBU) : gStyle === 'duo' ? duoSvg(prevD, prevU) : dialSvg(prevD, prevU);
     $('#w').className = 'card l' + level;
     $('#wtop').innerHTML = `<div class="hd"><span class="dot"></span>PC Monitor<span class="ver">v${esc(d.version || '')}</span><small>${level ? esc(worst.name) + ' ' + worst.v.toFixed(0) + '%' : 'ОК'}</small></div>${m}${speedRow(s, io)}${ind}${netControls(st)}${focusStrip(d.focus)}`;
     updateScan(d);
     const anim = (el, fn) => { if (el) { el.getBoundingClientRect(); fn(el); } };   // reflow first so the CSS transition runs from the previous value
     if (sv) { anim($('#sd'), e => { e.style.transform = `rotate(${sv.tgtD}deg)`; }); anim($('#su'), e => { e.style.transform = `rotate(${sv.tgtU}deg)`; }); prevSD = sv.tgtD; prevSU = sv.tgtU; }
     if (!sv && (gStyle === 'dial' || gStyle === 'duo')) { anim($('#nd'), e => { e.style.transform = `rotate(${pd * 180}deg)`; }); anim($('#nu'), e => { e.style.transform = `rotate(${pu * 180}deg)`; }); }
+    if (!sv && gStyle === 'meter') { anim($('#bd'), e => { e.style.width = pd * 100 + '%'; }); anim($('#bu'), e => { e.style.width = pu * 100 + '%'; }); }
     if (!sv && gStyle === 'bars') { anim($('#bd'), e => { e.style.width = pd * BARW + 'px'; }); anim($('#bu'), e => { e.style.width = pu * BARW + 'px'; }); }
     prevD = pd * 180; prevU = pu * 180; prevBD = pd; prevBU = pu;
     // fit the window to the content so no mode (dial, graph, speed test...) can clip the bottom row
@@ -676,15 +720,26 @@ async function focusClick(e) {
     if (!r.ok) { fzSay(r.msg); const i = document.querySelector(`input[data-fi="${CSS.escape(key)}"]`); if (i) i.value = t; }
     return true;
   }
+  const to = T('button[data-tminopen]'); if (to) { taskMinFor = to.dataset.tminopen; if (lastD) render(lastD); const i = document.querySelector('input[data-fi="tmin"]'); if (i) i.focus(); return true; }
+  const tm = T('button[data-tmin]');
+  if (tm) { const r = await api.focus('taskMin', { id: tm.dataset.tmin, min: fzVal('tmin') }); if (r.ok) taskMinFor = ''; else fzSay(r.msg); if (lastD) render(lastD); return true; }
+  if (T('button[data-tcopy]')) { await api.tasksCopy(); taskMsg = 'Итог скопирован в буфер обмена'; clearTimeout(fzMsgT); fzMsgT = setTimeout(() => { taskMsg = ''; if (lastD) render(lastD); }, 5000); if (lastD) render(lastD); return true; }
+  const te = T('button[data-texp]'), ti = T('button[data-timp]');
+  if (te || ti) {
+    const r = te ? await api.tasksExport(...te.dataset.texp.split(':')) : await api.tasksImport(ti.dataset.timp);
+    if (!r.canceled) { taskMsg = r.msg || (r.ok ? 'Готово' : 'Не получилось'); clearTimeout(fzMsgT); fzMsgT = setTimeout(() => { taskMsg = ''; if (lastD) render(lastD); }, 8000); }
+    if (lastD) render(lastD); return true;
+  }
   const fz = T('button[data-fz]');
   if (fz) {
     const type = fz.dataset.fz, id = fz.dataset.id;
-    if ((type === 'habitRemove' || type === 'goalRemove') && fzArm !== type + id) {   // two-step delete: history/subtasks go with it
+    if ((type === 'habitRemove' || type === 'goalRemove' || (type === 'taskRemove' && fz.parentElement && !fz.parentElement.querySelector('[data-fz="taskCarry"]'))) && fzArm !== type + id) {   // two-step delete: history/subtasks go with it
       fzArm = type + id; clearTimeout(fzArmT); fzArmT = setTimeout(() => { fzArm = ''; if (lastD) render(lastD); }, 4000); if (lastD) render(lastD); return true;
     }
     fzArm = '';
     if (type.startsWith('word')) shown.wd = '';   // the next card (or the same one again) starts closed
     const r = await api.focus(type, { id, goalId: fz.dataset.goal, dir: +fz.dataset.dir || 0 });
+    if (type === 'taskStart' || type === 'taskStop') taskMinFor = '';
     if (!r.ok) fzSay(r.msg);
     return true;
   }

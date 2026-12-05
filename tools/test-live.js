@@ -31,7 +31,7 @@ const bye = code => { cleanup(); process.exit(code); };
 const watchdog = setTimeout(() => { bad('whole run finished in time', 'over ' + RUN_MS / 1000 + ' s'); bye(1); }, RUN_MS);
 process.on('SIGINT', () => bye(130)); process.on('uncaughtException', e => { bad('no unexpected error', String(e && e.stack || e)); bye(1); });
 const withTimeout = (p, ms, what) => new Promise((res, rej) => { const t = setTimeout(() => rej(new Error('timeout: ' + what)), ms); p.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); }); });
-const step = async (name, fn) => { try { await withTimeout(fn(), STEP_MS, name); } catch (e) { bad(name, String(e.message || e).split('\n')[0]); } };
+const step = async (name, fn, ms = STEP_MS) => { try { await withTimeout(fn(), ms, name); } catch (e) { bad(name, String(e.message || e).split('\n')[0]); } };
 
 // ---- remote debugging ----
 const getJson = url => new Promise((res, rej) => { const r = http.get(url, x => { let s = ''; x.on('data', d => s += d); x.on('end', () => { try { res(JSON.parse(s)); } catch (e) { rej(e); } }); }); r.on('error', rej); r.setTimeout(4000, () => r.destroy(new Error('no answer'))); });
@@ -77,7 +77,7 @@ async function main() {
   profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-monitor-live-'));
   writeSettings({ updateCheck: false, updateAt: Date.now(), updateInfo: { version: '99.0.0', url: PAGE + 'releases/tag/v99.0.0' } });
   let { app, m } = await launch(), socks = [], server = null;
-  let w, p;
+  let w, p; const startedAt = Date.now();
   await step('windows open', async () => {
     w = await page('widget'); socks.push(w); await sleep(7000);
     check('typeperf is not running while the panel is closed', typeperfs().length === before, 'running: ' + (typeperfs().length - before));
@@ -86,11 +86,15 @@ async function main() {
   });
   if (!p) return quit(app, m, socks);
   // the panel closes when it loses focus: before a step make sure it is open and the socket answers
+  // (a loaded machine answers slowly, and openPanel toggles: so try a few times instead of once)
   const ensurePanel = async () => {
-    try { if (p && await withTimeout(p('1'), 3000, 'ping') === 1) return; } catch { }
-    try { p && p.close(); } catch { }
-    try { await withTimeout(w('api.openPanel()'), 5000, 'open'); } catch { }
-    p = await page('panel'); socks.push(p);
+    for (let i = 0; i < 3; i++) {
+      try { if (p && await withTimeout(p('1'), 5000, 'ping') === 1) return; } catch { }
+      try { p && p.close(); } catch { }
+      try { await withTimeout(w('api.openPanel()'), 5000, 'open'); } catch { }
+      try { p = await withTimeout(page('panel'), 12000, 'panel'); socks.push(p); } catch { p = null; }
+    }
+    if (!p) throw new Error('no panel window');
   };
   const has = sel => p(`!!document.querySelector(${JSON.stringify(sel)})`);
 
@@ -176,7 +180,92 @@ async function main() {
     await p(`document.querySelector('button[data-hp="1"]').click()`);
   });
 
+  await step('history summary line', async () => {
+    await ensurePanel();
+    await p(`(() => { const d = document.querySelector('details[data-k="hist"]'); if (!d.open) { d.open = true; d.dispatchEvent(new Event('toggle')); } })()`);
+    const t = await until(() => p(`!!document.querySelector('.hs') && document.querySelector('.hs').textContent.length > 10`), 20000, 500);
+    // the summary needs 5 minutes of data: before that the line is absent, which is also correct
+    const mins = await m(`process.mainModule.require('./src/history').count()`);
+    if (t != null) check('the summary line is shown under the graph', true, await p(`document.querySelector('.hs').textContent`));
+    else check('no summary line while there are fewer than 5 minutes of data', mins < 5, mins + ' minutes stored');
+  });
+
+  await step('task tracker', async () => {
+    await ensurePanel();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-monitor-tasks-'));
+    await m(`process.env.PC_MONITOR_TEST_DIR = ${JSON.stringify(dir)}; 1`);
+    const act = (type, o) => p(`api.focus(${JSON.stringify(type)}, ${JSON.stringify(o || {})})`);
+    const f = () => p('lastD.focus.tasks');
+    await p(`document.querySelector('details[data-k="focus"]').open = true`);
+    check('the tracker section is in the panel', await p(`document.querySelector('#app').textContent.includes('Трекер задач · ')`));
+    const add = await act('taskAdd', { t: 'Live-тест А' }); await act('taskAdd', { t: 'Live-тест Б' });
+    check('tasks are added', add.ok && (await until(async () => (await f()).today.length >= 2, 8000, 300)) != null);
+    const id = (await f()).today.find(x => x.t === 'Live-тест А').id, id2 = (await f()).today.find(x => x.t === 'Live-тест Б').id;
+    await act('taskStart', { id }); await sleep(2500);
+    let s = await f();
+    check('the timer runs for one task', !!s.running && s.running.id === id);
+    check('the widget shows the running task', await (async () => { const wd = await until(() => w(`document.body.textContent.includes('Live-тест А')`), 12000, 400); return wd != null; })());
+    await act('taskStart', { id: id2 }); s = await f();
+    check('starting another task stops the first one', s.running && s.running.id === id2);
+    await act('taskStop', {}); s = await f();
+    check('stop leaves no timer', s.running === null);
+    const r = await act('taskMin', { id, min: 25 });
+    check('minutes can be added by hand', r.ok && (await f()).today.find(x => x.id === id).today >= 25 * 60e3);
+    check('0 and 481 minutes are refused', (await act('taskMin', { id, min: 0 })).ok === false && (await act('taskMin', { id, min: 481 })).ok === false);
+    // export / import through the test directory (no dialogs)
+    const ex = await p(`api.tasksExport('json', 'all')`);
+    const exFile = path.join(dir, 'export.json');
+    check('JSON export is written', ex.ok && fs.existsSync(exFile) && JSON.parse(fs.readFileSync(exFile, 'utf8')).tasks.length >= 2, ex.msg);
+    check('the answer shows a file name, not a path', !/[\\/]/.test(ex.msg.replace(/^Сохранено: /, '')), ex.msg);
+    const cs = await p(`api.tasksExport('csv', 'today')`);
+    check('CSV report is written with the BOM and the header', cs.ok && fs.readFileSync(path.join(dir, 'export.csv'), 'utf8').startsWith('﻿Дата;Задача;Статус;Минуты'));
+    fs.writeFileSync(path.join(dir, 'import.txt'), '# комментарий\nИмпортированная раз\n\nИмпортированная два\n');
+    const it = await p(`api.tasksImport('txt')`);
+    check('TXT import adds one task per line', it.ok && (await until(async () => (await f()).today.some(x => x.t === 'Импортированная два'), 8000, 300)) != null, it.msg);
+    fs.copyFileSync(exFile, path.join(dir, 'import.json'));
+    const ij = await p(`api.tasksImport('json')`);
+    check('importing the own backup again adds nothing twice', ij.ok && /Добавлено: 0/.test(ij.msg), ij.msg);
+    fs.writeFileSync(path.join(dir, 'import.json'), '{"a":1}');
+    check('a foreign JSON is refused', (await p(`api.tasksImport('json')`)).ok === false);
+    await act('taskToggle', { id }); await act('taskTomorrowAll', {}); s = await f();
+    check('"to tomorrow" moves the unfinished tasks away and keeps the done one', s.today.length === 1 && s.today[0].done && s.later >= 3, JSON.stringify({ today: s.today.length, later: s.later }));
+    // switching the section off through the settings hides it and keeps the data
+    await act('taskStart', { id: id2 }).catch(() => { });
+    await p(`api.focusSettings({ tasks: false })`);
+    const off = await until(() => p(`lastD.focus.tasks === null && !document.querySelector('#app').textContent.includes('Трекер задач · ')`), 12000, 400);
+    check('switched off: no section', off != null);
+    check('switched off: the running timer is stopped, the data stay', await until(() => m(`(() => { const d = process.mainModule.require('./src/focus')._db(); return d.ttimer === null && d.tasks.length >= 4; })()`), 12000, 400) != null);
+    await p(`api.focusSettings({ tasks: true })`);
+    check('switched on again: the data are back, the timer is off', await until(async () => { const s = await f(); return s && s.today.length >= 1 && s.running === null; }, 12000, 400) != null);
+    const fj = JSON.parse(fs.readFileSync(path.join(profile, 'focus.json'), 'utf8'));
+    check('tasks are kept in focus.json', Array.isArray(fj.tasks) && fj.tasks.length >= 4);
+    await p(`api.focusSettings({ tasks: true })`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await step('pinned port notifications', async () => {
+    await ensurePanel();
+    await m(`(() => { const N = process.mainModule.require('electron').Notification; global.__notes = []; N.prototype.show = function () { __notes.push(this.title); }; return 1; })()`);
+    const PORT = 5197;
+    check('the test port is free', await freePort(PORT));
+    await p(`api.portFav(${PORT}, true)`);
+    check('the port is pinned', await until(() => p(`lastD.cfg.favPorts.includes(${PORT})`), 8000, 300) != null);
+    await sleep(12000);   // one poll (10 s) must see the port free: a port that is already busy when pinned is the starting point, not news
+    // the first 30 s after the start and the first poll are quiet: wait for the app to be older than that
+    await sleep(Math.max(0, 40000 - (Date.now() - startedAt)));
+    const srv = net.createServer(); await new Promise(r => srv.listen(PORT, '127.0.0.1', r));
+    const t1 = await until(async () => (await m('__notes')).some(x => /занят/.test(x)), 35000, 1000);
+    check('a notification when the pinned port gets busy', t1 != null, t1 != null ? (t1 / 1000).toFixed(0) + ' s' : 'none in 35 s');
+    await sleep(65000);   // one port speaks at most once a minute
+    await new Promise(r => srv.close(r));
+    const t2 = await until(async () => (await m('__notes')).some(x => /освободился/.test(x)), 35000, 1000);
+    check('a notification when it is free again', t2 != null, t2 != null ? (t2 / 1000).toFixed(0) + ' s' : 'none in 35 s');
+    check('exactly two notifications', (await m('__notes.filter(x => /Порт ' + PORT + '/.test(x)).length')) === 2, JSON.stringify(await m('__notes')));
+    await p(`api.portFav(${PORT}, false)`);
+  }, 4 * 60e3);
+
   await step('panel closing stops typeperf', async () => {
+    await ensurePanel();
     await p('api.closePanel()'); await sleep(3000);
     check('typeperf stops with the panel', typeperfs().length === before, 'left: ' + (typeperfs().length - before));
     await w('api.openPanel()'); p = await page('panel'); socks.push(p);
@@ -197,8 +286,8 @@ async function main() {
     ({ app, m } = await launch());
     const w2 = await page('widget'); socks.push(w2); await sleep(5000);
     await w2('api.openPanel()'); const p2 = await page('panel'); socks.push(p2);
-    const t = await until(() => p2(`document.body.textContent.includes('свободен')`), 20000, 300);
-    check('the pinned port is shown after a restart', t != null && JSON.stringify(await p2('lastD.cfg.favPorts')) === '[5199]');
+    const t = await until(() => p2(`!!lastD && JSON.stringify(lastD.cfg.favPorts) === '[5199]' && document.querySelector('#app').textContent.includes('свободен')`), 25000, 300);
+    check('the pinned port is shown after a restart', t != null);
     check('the history is loaded again after a restart', (await m("process.mainModule.require('./src/history').count()")) >= saved && saved >= 1);
     await quit(app, m, socks); socks = [];
   });
@@ -211,7 +300,7 @@ async function main() {
     await w4('api.openPanel()'); const p4 = await page('panel'); socks.push(p4);
     check('the panel says that the history is off', await until(() => p4(`document.body.textContent.includes('История выключена')`), 15000, 300) != null && await p4('lastD.cfg.history') === false);
     await sleep(8000);
-    const inMem = await m("process.mainModule.require('./src/history').get(1).points.filter(x => x.cpu != null).length");
+    const inMem = await m("process.mainModule.require('./src/history').count()");
     check('nothing is recorded while it is off', inMem === was, 'in memory ' + inMem + ', in the file ' + was);
     await quit(app, m, socks); socks = [];
     check('the file is not changed while it is off', (() => { try { return JSON.parse(fs.readFileSync(path.join(profile, 'history.json'), 'utf8')).pts.length; } catch { return 0; } })() === was);

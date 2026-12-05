@@ -12,19 +12,21 @@ const disk = require('./src/disk');
 const diskproc = require('./src/diskproc');
 const update = require('./src/update');
 const history = require('./src/history');
+const sustained = require('./src/sustained');
+const portwatch = require('./src/portwatch');
 
 app.disableHardwareAcceleration();           // fewer GPU-process resources
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64');
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('local.pcmonitor');
 
-const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], history: true, updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
+const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], history: true, sustainMin: 5, sustainLast: 5, portAlerts: true, updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
 let cfgFile, cfg = { ...DEFAULTS };
 const saveCfg = () => { try { fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2)); } catch {} };
 
 const SCAN_STEPS = [30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600];   // CPU scanner interval choices, seconds
 const scanSec = () => SCAN_STEPS.includes(cfg.scanSec) ? cfg.scanSec : 60;
-let tray, widget, panel;
+let tray, widget, panel, dialogOpen = false;   // dialogOpen: a file dialog is shown, the panel must not close when it loses focus
 let stats = { cpu: 0, ram: 0, ramUsedGB: 0, ramTotalGB: 0, disk: 0, gpu: null, rx: 0, tx: 0 };
 let statsSeq = 0;
 const speed = { running: false, phase: null, live: null, partial: {}, result: null, history: [] };
@@ -79,15 +81,31 @@ function maybeNotify() {
   new Notification({ title: `Перегрузка: ${worst.name} ${worst.v.toFixed(0)}%`, body: t ? `Больше всего памяти: ${t.name} (${t.memMB} МБ)${t.project ? ' — ' + t.project : ''}. Откройте PC Monitor.` : 'Откройте PC Monitor, чтобы увидеть детали.' }).show();
 }
 // the process to blame while the PC is loaded (name only), taken from the last scan: no extra queries
-function heavyName() {
+function heavyName(metric) {
   if (!analysis) return null;
-  if (stats.cpu >= cfg.warn) { let b = null; for (const g of analysis.groups || []) for (const p of g.procs) if (!b || p.cpu > b.cpu) b = p; if (b && b.cpu > 0) return b.name; }
-  return stats.ram >= cfg.warn && analysis.top ? analysis.top.name : null;
+  if (metric !== 'RAM' && stats.cpu >= cfg.warn) { let b = null; for (const g of analysis.groups || []) for (const p of g.procs) if (!b || p.cpu > b.cpu) b = p; if (b && b.cpu > 0) return b.name; }
+  return (metric === 'RAM' || stats.ram >= cfg.warn) && analysis.top ? analysis.top.name : null;
+}
+// CPU or RAM at or above warn for sustainMin minutes in a row: one notification, then a pause of 30 minutes per metric
+const longLoad = sustained.create();
+const sustainOn = () => Number.isFinite(cfg.sustainMin) && cfg.sustainMin > 0;
+function notifySustained(e) {
+  if (Date.now() - lastNotify < 10 * 60e3) return;   // the overload notification has just been shown
+  const who = heavyName(e.metric);
+  const n = new Notification({ title: `Долгая нагрузка: ${e.metric} ${e.value}% уже ${e.minutes} мин`, body: who ? `Больше всего нагружает: ${who}. Откройте PC Monitor.` : 'Откройте PC Monitor, чтобы увидеть детали.' });
+  n.on('click', () => { if (!panel || panel.isDestroyed()) togglePanel(); }); n.show();
 }
 const visible = w => w && !w.isDestroyed() && w.isVisible();
 function focusRemind() {   // once a day, only when something is urgent; no extra timers (rides on the metrics loop)
   const done = focus.tick(), t = done || focus.reminder(cfg); if (!t) return;
   const n = new Notification({ title: done ? '🍅 Помидор' : 'Фокус', body: t }); n.on('click', () => { if (!panel || panel.isDestroyed()) togglePanel(); }); n.show();
+}
+// task tracker: the timer's heartbeat and the stop when the user is away; the end-of-day list once a day
+function taskRemind() {
+  const idle = powerMonitor.getSystemIdleTime(), stopped = focus.taskTick(cfg, new Date(), idle), day = stopped ? null : focus.taskReminder(cfg);
+  const t = stopped || day; if (!t) return;
+  const n = new Notification({ title: stopped ? 'Трекер задач' : 'Итог дня', body: t }); n.on('click', () => { if (!panel || panel.isDestroyed()) togglePanel(); }); n.show();
+  if (stopped) broadcast();
 }
 const boot = { metrics: false, disk: false, gpu: false, procs: false };   // first readings after start, shown as % in the widget
 const booted = k => { if (!boot[k]) { boot[k] = true; broadcast(); } };
@@ -125,11 +143,29 @@ async function fastTick() {
     stats.cpu = l.currentLoad; stats.ram = used / total * 100; stats.ramUsedGB = used / 2 ** 30; stats.ramTotalGB = total / 2 ** 30;
     if (n) { if (netPrev) { const sec = (n.t - netPrev.t) / 1000; stats.rx = rate(n.rx, netPrev.rx, sec); stats.tx = rate(n.tx, netPrev.tx, sec); } netPrev = n; }
     syncDisk();
+    for (const e of longLoad.feed({ cpu: stats.cpu, ram: stats.ram }, Date.now(), { warn: cfg.warn, minutes: sustainOn() ? cfg.sustainMin : 0 })) notifySustained(e);
     history.record({ cpu: stats.cpu, ram: stats.ram, rx: stats.rx, tx: stats.tx, disk: stats.disk, gpu: stats.gpu, top: heavyName() }); history.flush();   // one more sample into the minute average; written to disk every 5 min
     statsSeq++; if (statsSeq >= 2) boot.metrics = true;   // two samples: network speed and the CPU graph need both
-    prevLevel = level; evaluate(); updateTray(); maybeNotify(); focusRemind(); broadcast();
+    prevLevel = level; evaluate(); updateTray(); maybeNotify(); focusRemind(); taskRemind(); broadcast();
   } catch (e) { console.error(e); }
   setTimeout(fastTick, !boot.metrics ? 1000 : visible(widget) || visible(panel) ? 2000 : 5000);
+}
+// pinned ports: a light netstat poll every 10 s, only while something is pinned and the alerts are on
+const watch = portwatch.create(); let portPolling = false;
+async function portPoll() {
+  const favs = ports.cleanFavs(cfg.favPorts);
+  if (portPolling || !favs.length || cfg.portAlerts === false) return;
+  portPolling = true;
+  try {
+    const rows = await ports.listening();
+    if (!rows.length) return;   // netstat failed or timed out (a PC always listens somewhere): do not read it as "everything is free"
+    const map = new Map(rows.map(r => [r.port, r.pid]));
+    for (const e of watch.update(favs, map)) {
+      const k = lookup(e.pid), who = k ? k.name : 'PID ' + e.pid;
+      const n = new Notification(e.kind === 'busy' ? { title: `Порт ${e.port} занят`, body: `${who} начал слушать порт.` } : { title: `Порт ${e.port} освободился`, body: `${who} больше не слушает порт.` });
+      n.on('click', () => { if (!panel || panel.isDestroyed()) togglePanel(); }); n.show();
+    }
+  } catch (e) { console.error(e); } finally { portPolling = false; }
 }
 async function diskTick() {
   try { const s = await fs.promises.statfs((process.env.SystemDrive || 'C:') + '\\'); stats.disk = (1 - s.bfree / s.blocks) * 100; } catch {}
@@ -174,7 +210,7 @@ function togglePanel() {
   panel = new BrowserWindow({ width: W, height: h, x: Math.round(x), y: Math.round(y), frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, show: false, webPreferences: webPrefs });
   panel.loadFile(path.join(__dirname, 'src', 'index.html'), { query: { view: 'panel' } });
   panel.once('ready-to-show', () => { panel.show(); panel.focus(); syncDisk(); scanTick(); usage.refresh().then(broadcast).catch(() => {}); providers.refresh(false).then(broadcast).catch(() => {}); });
-  panel.on('blur', () => { if (panel && !panel.isDestroyed() && !killing && !process.env.PC_MONITOR_KEEP_PANEL) panel.close(); });   // the variable is set only by tools/test-live.js
+  panel.on('blur', () => { if (panel && !panel.isDestroyed() && !killing && !dialogOpen && !process.env.PC_MONITOR_KEEP_PANEL) panel.close(); });   // the variable is set only by tools/test-live.js
   panel.on('closed', () => { panel = null; syncDisk(); });   // renderer freed when closed; the per-process disk counters stop with it
 }
 function setWidget(on) {
@@ -193,7 +229,7 @@ function ensureWidget(force) {
 }
 function setFocusOpt(k, v) { const o = focus.opts(cfg); cfg.focus = { ...o, [k]: v, enabled: k === 'enabled' ? v : v || o.enabled }; saveCfg(); broadcast(); }
 // what the monitor shows: used by the tray menu and the widget's right-click menu
-const focusMenu = () => { const o = focus.opts(cfg); return [['phrase', 'Мотиватор дня'], ['frogs', 'Съесть лягушку'], ['goals', 'Цели дня'], ['lang', 'Изучаем язык'], ['habits', 'Привычки']].map(([k, label]) => ({ label, type: 'checkbox', checked: o.enabled && o[k], click: i => setFocusOpt(k, i.checked) })); };
+const focusMenu = () => { const o = focus.opts(cfg); return [['phrase', 'Мотиватор дня'], ['frogs', 'Съесть лягушку'], ['tasks', 'Трекер задач'], ['goals', 'Цели дня'], ['lang', 'Изучаем язык'], ['habits', 'Привычки']].map(([k, label]) => ({ label, type: 'checkbox', checked: o.enabled && o[k], click: i => setFocusOpt(k, i.checked) })); };
 // the history is switched off together with the question what to do with what has been collected
 function setHistory(on) {
   cfg.history = on; saveCfg(); history.setEnabled(on);
@@ -215,6 +251,8 @@ function buildMenu() {
     ...focusMenu(),
     { label: 'Блок «Фокус»', type: 'checkbox', checked: focus.opts(cfg).enabled, click: i => setFocusOpt('enabled', i.checked) },
     { label: 'Автозапуск с Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: i => app.setLoginItemSettings({ openAtLogin: i.checked }) },
+    { label: `Уведомлять о долгой нагрузке (${cfg.sustainMin > 0 ? cfg.sustainMin : cfg.sustainLast || 5} мин)`, type: 'checkbox', checked: sustainOn(), click: i => { if (i.checked) cfg.sustainMin = cfg.sustainLast > 0 ? cfg.sustainLast : 5; else { if (cfg.sustainMin > 0) cfg.sustainLast = cfg.sustainMin; cfg.sustainMin = 0; } saveCfg(); } },
+    { label: 'Уведомления о закреплённых портах', type: 'checkbox', checked: cfg.portAlerts !== false, click: i => { cfg.portAlerts = i.checked; saveCfg(); } },
     { label: 'Сохранять историю нагрузки', type: 'checkbox', checked: cfg.history !== false, click: i => setHistory(i.checked) },
     { label: 'Проверять обновления', type: 'checkbox', checked: cfg.updateCheck !== false, click: i => { cfg.updateCheck = i.checked; saveCfg(); if (i.checked) updateTick(true); broadcast(); } },
     { label: 'Открыть файл настроек (пороги)', click: () => shell.openPath(cfgFile) },
@@ -297,7 +335,7 @@ ipcMain.handle('speed-source', (_e, src) => {
 });
 // Ports: only this computer's address with a numeric port is ever opened or copied; pinned ports are cleaned and capped.
 ipcMain.handle('port-open', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; shell.openExternal(u).catch(() => {}); return { ok: true }; });
-ipcMain.handle('history-get', (_e, period) => history.get(Number(period)) || { period: 0, win: 0, from: 0, points: [] });
+ipcMain.handle('history-get', (_e, period) => { const r = history.get(Number(period)); return r ? { ...r, summary: history.summary(Number(period), cfg.warn) } : { period: 0, win: 0, from: 0, points: [], summary: null }; });
 ipcMain.handle('port-copy', (_e, port) => { const u = ports.localUrl(port); if (!u) return { ok: false, msg: 'Неверный порт' }; clipboard.writeText(u); return { ok: true }; });
 ipcMain.handle('port-fav', (_e, { port, on } = {}) => {
   if (!ports.localUrl(port)) return { ok: false, msg: 'Неверный порт' };
@@ -315,12 +353,43 @@ ipcMain.handle('scan-interval', (_e, sec) => {
 ipcMain.handle('focus', (_e, { type, p } = {}) => { const r = focus.act(String(type), p, cfg); broadcast(); return r; });
 ipcMain.handle('focus-settings', (_e, p = {}) => {
   const cur = focus.opts(cfg), n = { ...cur };
-  for (const k of ['enabled', 'frogs', 'lang', 'habits', 'goals', 'phrase', 'notify']) if (typeof p[k] === 'boolean') n[k] = p[k];
+  for (const k of ['enabled', 'frogs', 'tasks', 'lang', 'habits', 'goals', 'phrase', 'notify']) if (typeof p[k] === 'boolean') n[k] = p[k];
+  if (p.endHour != null) n.endHour = p.endHour;
+  if (p.taskIdleMin != null) n.taskIdleMin = p.taskIdleMin;
   if (p.frogsMax != null) n.frogsMax = p.frogsMax;
   if (p.remindHour != null) n.remindHour = p.remindHour;
   if (p.newPerDay != null) n.newPerDay = p.newPerDay;
   cfg.focus = focus.opts({ focus: n }); saveCfg(); broadcast(); return { ok: true };
 });
+// task tracker: files are chosen in the system dialogs (the window never sends a path); the tests set PC_MONITOR_TEST_DIR instead
+const FILE_MAX = 2 * 1024 * 1024, testDirNow = () => process.env.PC_MONITOR_TEST_DIR || '';
+async function withDialog(fn) { dialogOpen = true; try { return await fn(); } finally { dialogOpen = false; if (panel && !panel.isDestroyed()) panel.focus(); } }
+const dialogParent = () => panel && !panel.isDestroyed() ? panel : undefined;
+ipcMain.handle('tasks-export', async (_e, { format, period } = {}) => {
+  const csv = format === 'csv', per = ['today', 'week', 'month', 'all'].includes(period) ? period : 'all', ext = csv ? 'csv' : 'json';
+  const testDir = testDirNow(); let file = testDir ? path.join(testDir, 'export.' + ext) : null;
+  if (!file) {
+    const r = await withDialog(() => dialog.showSaveDialog(dialogParent(), { title: csv ? 'Отчёт по задачам (CSV)' : 'Резервная копия задач (JSON)', defaultPath: path.join(app.getPath('documents'), `pc-monitor-${csv ? 'report' : 'tasks'}-${new Date().toISOString().slice(0, 10)}.${ext}`), filters: [{ name: csv ? 'CSV' : 'JSON', extensions: [ext] }] }));
+    if (r.canceled || !r.filePath) return { ok: false, msg: '', canceled: true };
+    file = r.filePath;
+  }
+  try { fs.writeFileSync(file, csv ? focus.taskCsv(per) : JSON.stringify(focus.taskExport(), null, 1)); return { ok: true, msg: 'Сохранено: ' + path.basename(file) }; } catch { return { ok: false, msg: 'Не удалось сохранить файл' }; }
+});
+ipcMain.handle('tasks-import', async (_e, { format } = {}) => {
+  const txt = format === 'txt';
+  const testDir = testDirNow(); let file = testDir ? path.join(testDir, txt ? 'import.txt' : 'import.json') : null;
+  if (!file) {
+    const r = await withDialog(() => dialog.showOpenDialog(dialogParent(), { title: txt ? 'Импорт задач из текста' : 'Импорт задач из резервной копии', properties: ['openFile'], filters: [txt ? { name: 'Текст', extensions: ['txt'] } : { name: 'JSON', extensions: ['json'] }] }));
+    if (r.canceled || !r.filePaths[0]) return { ok: false, msg: '', canceled: true };
+    file = r.filePaths[0];
+  }
+  try {
+    const st = fs.statSync(file); if (!st.isFile() || st.size > FILE_MAX) return { ok: false, msg: 'Файл больше 2 МБ или это не файл' };
+    const text = fs.readFileSync(file, 'utf8'), r = txt ? focus.taskImportTxt(text) : focus.taskImportJson(text);
+    broadcast(); return { ok: !!r.ok, msg: r.msg };
+  } catch { return { ok: false, msg: 'Не удалось прочитать файл' }; }
+});
+ipcMain.handle('tasks-copy', () => { clipboard.writeText(focus.taskReport()); return { ok: true }; });
 ipcMain.on('open-panel', togglePanel);
 ipcMain.on('close-panel', () => panel && !panel.isDestroyed() && panel.close());
 ipcMain.on('widget-menu', () => Menu.buildFromTemplate([
@@ -335,8 +404,10 @@ app.whenReady().then(() => {
   if (cfg.widget) createWidget();
   setInterval(ensureWidget, 20000);
   for (const ev of ['unlock-screen', 'resume']) powerMonitor.on(ev, () => setTimeout(ensureWidget, 1500));
+  for (const ev of ['lock-screen', 'suspend']) powerMonitor.on(ev, () => { focus.taskPause(); broadcast(); });   // a task timer does not run while the screen is locked or the PC sleeps
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => setTimeout(ensureWidget, 1000));
   fastTick(); diskTick(); gpuTick(); scanTick(); setTimeout(scanLoop, 3000);
+  setInterval(portPoll, 10000);
   usage.init(app.getPath('userData')); focus.init(app.getPath('userData'));
   history.init(app.getPath('userData')); history.setEnabled(cfg.history !== false);
   const usageLoop = () => usage.refresh().then(broadcast).catch(() => {}).finally(() => setTimeout(usageLoop, visible(panel) ? 30000 : 300000));

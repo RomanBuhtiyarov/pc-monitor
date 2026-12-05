@@ -56,6 +56,26 @@ function series(list, period, now) {
   return { period, win, from, points: out };
 }
 
+// Pure: the facts of a period from the minute points: the highest CPU peak, the average, who loaded the PC most often and the
+// longest run of minutes in a row with CPU or RAM at or above warn. Less than 5 minutes of data: nothing worth saying (null).
+function summarize(list, from, warn) {
+  const a = list.filter(p => p[T] >= from);
+  if (a.length < 5) return null;
+  let peak = a[0], sum = 0, run = 0, runFrom = 0, lastHot = -1, best = { n: 0, from: 0 };
+  const tops = new Map();
+  for (const p of a) {
+    sum += p[CPU];
+    if (p[CPUMAX] > peak[CPUMAX]) peak = p;
+    if (p[TOP]) tops.set(p[TOP], (tops.get(p[TOP]) || 0) + 1);
+    if (p[CPU] >= warn || p[RAM] >= warn) {
+      if (run && p[T] - lastHot === MINUTE) run++; else { run = 1; runFrom = p[T]; }
+      lastHot = p[T]; if (run > best.n) best = { n: run, from: runFrom };
+    } else run = 0;
+  }
+  const top = [...tops].sort((x, y) => y[1] - x[1])[0];
+  return { minutes: a.length, peak: { v: peak[CPUMAX], t: peak[T] }, avg: r1(sum / a.length), top: top ? { name: top[0], min: top[1] } : null, streak: best.n >= 2 ? { min: best.n, from: best.from } : null };
+}
+
 function init(dir) {
   file = path.join(dir, 'history.json');
   try { pts = trim(parse(fs.readFileSync(file, 'utf8')), Date.now()); } catch { pts = []; }
@@ -87,9 +107,14 @@ function get(period, now = Date.now()) {
   const list = cur && cur.s.n ? [...pts, fold(cur.minute, cur.s)] : pts;
   return series(list, period, now);
 }
+function summary(period, warn, now = Date.now()) {
+  const spec = PERIODS[period]; if (!spec) return null;
+  const list = cur && cur.s.n ? [...pts, fold(cur.minute, cur.s)] : pts;
+  return summarize(list, now - spec[0], num(warn) ? warn : 70);
+}
 // off: stop recording (the stored data stays until clear()); on: record again
 function setEnabled(on) { enabled = !!on; if (!enabled) { cur = null; } }
 function clear() { pts = []; cur = null; dirty = false; if (file) { try { fs.unlinkSync(file); } catch { } try { fs.unlinkSync(file + '.tmp'); } catch { } } }
 const count = () => pts.length;
 
-module.exports = { init, record, flush, get, setEnabled, clear, count, parse, fold, fresh, series, trim, validPoint, PERIODS, KEEP_MS, MINUTE, FLUSH_MS };
+module.exports = { init, record, flush, get, summary, summarize, setEnabled, clear, count, parse, fold, fresh, series, trim, validPoint, PERIODS, KEEP_MS, MINUTE, FLUSH_MS };

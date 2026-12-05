@@ -5,8 +5,8 @@ const { WORDS, PHRASES, SENTENCES } = require('./focus-data');
 const isPhraseHabit = h => /фраз|phrase|satz|sätze/i.test(h.t);   // such a habit button opens a German sentence
 
 const EST = [15, 20, 25, 30, 40];   // pomodoro length choices for a frog, minutes
-const LIM = { goals: 20, subs: 50, habits: 8, text: 120, keepDays: 60 };
-const OPT_DEFAULTS = { enabled: true, frogs: true, lang: true, habits: true, goals: true, phrase: true, frogsMax: 2, remindHour: 14, notify: true, newPerDay: 5 };
+const LIM = { goals: 20, subs: 50, habits: 8, text: 120, keepDays: 60, tasks: 500, log: 200, taskText: 200, taskKeepDays: 90 };
+const OPT_DEFAULTS = { enabled: true, frogs: true, lang: true, habits: true, goals: true, phrase: true, frogsMax: 2, remindHour: 14, notify: true, newPerDay: 5, tasks: true, endHour: 18, taskIdleMin: 15 };
 const STEPS = [1, 3, 7, 14, 30];   // spaced repetition: days until the next review after the 1st..5th "know"
 const MIGRATED_STEP = 3;           // words ticked before 0.12 continue from the 7-day interval
 const opts = cfg => {
@@ -14,6 +14,9 @@ const opts = cfg => {
   o.frogsMax = Math.max(1, Math.min(5, Math.round(+o.frogsMax) || 2));
   o.remindHour = Math.max(0, Math.min(23, Math.round(+o.remindHour) || 14));
   o.newPerDay = Math.max(1, Math.min(20, Math.round(+o.newPerDay) || 5));
+  const eh = Math.round(+o.endHour), im = Math.round(+o.taskIdleMin);
+  o.endHour = Number.isFinite(eh) ? Math.max(0, Math.min(23, eh)) : 18;          // end-of-day list of the task tracker
+  o.taskIdleMin = Number.isFinite(im) ? Math.max(0, Math.min(120, im)) : 15;     // minutes without input after which the timer stops (0 = never)
   return o;
 };
 
@@ -21,10 +24,11 @@ let file = null, db = null;
 const pad = n => String(n).padStart(2, '0');
 const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const dayNum = d => Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+let uidSeq = 0;
+const uid = () => Date.now().toString(36) + (uidSeq++ % 1296).toString(36).padStart(2, '0') + Math.random().toString(36).slice(2, 5);
 const str = (s, n = LIM.text) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
 const minutes = v => Math.max(1, Math.min(240, Math.round(+v) || 15));
-const fresh = () => ({ frogs: [], goals: [], habits: [{ id: 'de', t: 'Немецкий', min: 15, word: true, days: {} }], known: [], cards: null, intro: {}, lapses: 0, shift: { day: '', phrase: 0, sentence: 0, skip: [] }, notified: '', learned: {}, pomo: {}, timer: null });
+const fresh = () => ({ frogs: [], goals: [], habits: [{ id: 'de', t: 'Немецкий', min: 15, word: true, days: {} }], known: [], cards: null, intro: {}, lapses: 0, shift: { day: '', phrase: 0, sentence: 0, skip: [] }, notified: '', learned: {}, pomo: {}, timer: null, tasks: [], ttimer: null, taskNotified: '' });
 
 function init(dir) {
   file = path.join(dir, 'focus.json'); db = fresh();
@@ -38,7 +42,11 @@ function init(dir) {
     if (typeof j.notified === 'string') db.notified = j.notified;
     for (const k of ['learned', 'pomo']) if (j[k] && typeof j[k] === 'object') db[k] = j[k];
     if (j.timer && Number.isFinite(j.timer.end)) db.timer = j.timer;
+    if (Array.isArray(j.tasks)) db.tasks = j.tasks.map(cleanTask).filter(Boolean).slice(0, LIM.tasks);
+    if (j.ttimer && typeof j.ttimer.id === 'string' && Number.isFinite(j.ttimer.start)) db.ttimer = { id: j.ttimer.id, start: j.ttimer.start, beat: Number.isFinite(j.ttimer.beat) ? j.ttimer.beat : j.ttimer.start };
+    if (typeof j.taskNotified === 'string') db.taskNotified = j.taskNotified;
     for (const h of db.habits) if (!h.days || typeof h.days !== 'object') h.days = {};
+    recoverTimer(Date.now());   // the app was closed while a task timer ran
   } catch {}
 }
 function save() { if (file) try { fs.writeFileSync(file, JSON.stringify(db, null, 1)); } catch {} }
@@ -135,6 +143,7 @@ function summary(cfg, now = new Date()) {
     timer: db.timer, pomoToday: db.pomo[key] || 0,
     learned: { day: db.learned[key] || 0, month: Object.entries(db.learned).reduce((a, [k, n]) => a + (k.startsWith(key.slice(0, 7)) ? n : 0), 0) }, carry: carry.map(f => ({ id: f.id, t: f.t })),
     frogsWeek: db.frogs.filter(f => f.done && f.doneDay >= dayKey(weekAgo)).length,
+    tasks: o.tasks ? taskView(key, now) : null,
     habits, goals, word: raw ? { de: raw[0], ru: raw[1], isNew: wq.isNew } : null, words: { due: wq.due, newLeft: wq.newLeft }, phrase: { de: ph[0], ru: ph[1] }, sentence: { de: sn[0], ru: sn[1] }, rec,
   };
 }
@@ -161,6 +170,7 @@ const stopTimer = id => { if (db.timer && db.timer.id === id) db.timer = null; }
 
 const NO = msg => ({ ok: false, msg });
 const OK = { ok: true };
+
 const goalOf = id => db.goals.find(g => g.id === id);
 function frogAdd(t, o, now, link, est) {
   t = str(t); if (!t) return NO('Пустая задача');
@@ -169,10 +179,191 @@ function frogAdd(t, o, now, link, est) {
   db.frogs.push({ id: uid(), t, day: key, done: false, est: EST.includes(+est) ? +est : 25, ...(link || {}) });
   return OK;
 }
+// ---- task tracker: tasks of the day, time kept as intervals [start, end] in ms, end-of-day list, export / import ----
+const validDay = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00')) && s >= '2000-01-01' && s <= '2099-12-31';
+const okInterval = a => Array.isArray(a) && a.length === 2 && Number.isFinite(a[0]) && Number.isFinite(a[1]) && a[0] > 9.46e11 && a[1] > a[0] && a[1] < 4.1e12 && a[1] - a[0] <= 72 * 3600e3;
+function cleanTask(x) {   // anything that comes from a file is rebuilt field by field
+  if (!x || typeof x !== 'object') return null;
+  const id = typeof x.id === 'string' && /^[\w-]{1,40}$/.test(x.id) ? x.id : null, t = str(x.t, LIM.taskText);
+  if (!id || !t || !validDay(x.day)) return null;
+  const task = { id, t, day: x.day, done: !!x.done, log: (Array.isArray(x.log) ? x.log : []).filter(okInterval).slice(0, LIM.log).map(a => [Math.round(a[0]), Math.round(a[1])]) };
+  if (task.done) task.doneDay = validDay(x.doneDay) ? x.doneDay : x.day;
+  return task;
+}
+const bounds = key => { const [y, m, d] = key.split('-').map(Number); return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()]; };
+const taskLog = (t, ms) => db.ttimer && db.ttimer.id === t.id ? t.log.concat([[db.ttimer.start, Math.max(ms, db.ttimer.start)]]) : t.log;
+const spentOn = (t, key, ms) => { const [s, e] = bounds(key); return taskLog(t, ms).reduce((a, [x, y]) => a + Math.max(0, Math.min(y, e) - Math.max(x, s)), 0); };
+const spentAll = (t, ms) => taskLog(t, ms).reduce((a, [x, y]) => a + Math.max(0, y - x), 0);
+const durText = ms => { const m = Math.round(ms / 60e3), h = Math.floor(m / 60); return h ? `${h} ч ${m % 60} мин` : `${m} мин`; };
+const clockText = ms => { const m = Math.round(ms / 60e3); return Math.floor(m / 60) + ':' + pad(m % 60); };
+
+// more than LIM.log intervals: everything before today is folded into one interval per day (the daily totals stay exact)
+function compactLog(t, now) {
+  const today = bounds(dayKey(new Date(now)))[0], old = new Map(), keep = [];
+  for (const [a, b] of t.log) { if (b <= today) { const k = dayKey(new Date(a)); old.set(k, (old.get(k) || 0) + b - a); } else keep.push([a, b]); }
+  t.log = [...old].sort().map(([k, ms]) => { const s = bounds(k)[0]; return [s, s + ms]; }).concat(keep);
+  while (t.log.length > LIM.log) { const [x, y] = t.log.splice(0, 2); t.log.unshift([x[0], x[0] + (x[1] - x[0]) + (y[1] - y[0])]); }   // still too many today: the oldest pairs are summed, nothing is dropped
+}
+// a closed interval joins the previous one when the pause between them is under a minute
+function pushInterval(t, start, end, now) {
+  if (!(end - start >= 1000)) return;
+  const last = t.log[t.log.length - 1];
+  if (last && start >= last[1] && start - last[1] < 60e3) last[1] = end; else t.log.push([start, end]);
+  if (t.log.length > LIM.log) compactLog(t, now);
+}
+let lastBeatSave = 0;
+function stopTaskTimer(end, now) {
+  const tm = db.ttimer; if (!tm) return null;
+  db.ttimer = null; const t = db.tasks.find(x => x.id === tm.id);
+  if (t) pushInterval(t, tm.start, Math.max(tm.start, end), now);
+  return t || null;
+}
+// every metrics tick: the timer's heartbeat, and the stop when the user has been away (idleSec = seconds without input)
+function taskTick(cfg, now = new Date(), idleSec = 0) {
+  const tm = db && db.ttimer; if (!tm) return null;
+  const o = opts(cfg), ms = now.getTime();
+  if (!o.enabled || !o.tasks) { stopTaskTimer(ms, ms); save(); return null; }   // a hidden section does not keep counting
+  if (o.taskIdleMin > 0 && idleSec >= o.taskIdleMin * 60) {
+    const end = Math.max(tm.start, ms - idleSec * 1000), t = stopTaskTimer(end, ms); save();
+    return t ? `Таймер остановлен: ${o.taskIdleMin} мин без клавиатуры и мыши. По задаче «${t.t}» записано ${durText(end - tm.start)}.` : null;
+  }
+  tm.beat = ms; if (ms - lastBeatSave >= 60e3) { lastBeatSave = ms; save(); }
+  return null;
+}
+// screen locked / sleep: the interval ends now
+function taskPause(now = new Date()) { if (db && db.ttimer) { stopTaskTimer(now.getTime(), now.getTime()); save(); } }
+// the app was closed while a timer ran: the interval ends at the last heartbeat (at most 12 hours)
+function recoverTimer(ms) {
+  const tm = db.ttimer; if (!tm) return;
+  stopTaskTimer(Math.min(Number.isFinite(tm.beat) ? tm.beat : tm.start, tm.start + 12 * 3600e3), ms); save();
+}
+
+function taskAdd(t, now) {
+  t = str(t, LIM.taskText); if (!t) return NO('Пустая задача');
+  if (db.tasks.length >= LIM.tasks) return NO(`Лимит: ${LIM.tasks} задач. Удали старые.`);
+  db.tasks.push({ id: uid(), t, day: dayKey(now), done: false, log: [] }); return OK;
+}
+function taskAct(type, p, key, now) {
+  const ms = now.getTime(), t = db.tasks.find(x => x.id === p.id);
+  switch (type) {
+    case 'taskAdd': return taskAdd(p.t, now);
+    case 'taskStop': stopTaskTimer(ms, ms); return OK;
+    case 'taskCarryAll': for (const x of db.tasks) if (x.day < key && !x.done) x.day = key; return OK;
+    case 'taskTomorrowAll': {
+      const next = addDays(now, 1);
+      for (const x of db.tasks) if (x.day === key && !x.done) { if (db.ttimer && db.ttimer.id === x.id) stopTaskTimer(ms, ms); x.day = next; }
+      return OK;
+    }
+  }
+  if (!t) return NO('Не найдено');
+  switch (type) {
+    case 'taskStart':
+      if (t.done) return NO('Задача уже выполнена');
+      if (db.ttimer && db.ttimer.id === t.id) return OK;
+      stopTaskTimer(ms, ms); db.ttimer = { id: t.id, start: ms, beat: ms }; t.day = key; lastBeatSave = ms; return OK;   // one timer at a time; starting an old task brings it to today
+    case 'taskToggle':
+      t.done = !t.done; if (t.done) { if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); t.doneDay = key; } else delete t.doneDay;
+      return OK;
+    case 'taskRemove': if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); db.tasks = db.tasks.filter(x => x !== t); return OK;
+    case 'taskMin': {   // forgot to start the timer: add minutes that ended just now
+      const m = Math.round(+p.min); if (!(m >= 1 && m <= 480)) return NO('Минуты: от 1 до 480');
+      t.log.push([ms - m * 60e3, ms]); if (t.log.length > LIM.log) compactLog(t, ms); return OK;
+    }
+    case 'taskCarry': if (!t.done) t.day = key; return OK;
+    case 'taskTomorrow': if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); if (!t.done) t.day = addDays(now, 1); return OK;
+  }
+  return NO('Неизвестное действие');
+}
+const TASK_ACTS = new Set(['taskAdd', 'taskStart', 'taskStop', 'taskToggle', 'taskRemove', 'taskMin', 'taskCarry', 'taskCarryAll', 'taskTomorrow', 'taskTomorrowAll']);
+
+function taskView(key, now) {
+  const ms = now.getTime();
+  const row = t => ({ id: t.id, t: t.t, done: !!t.done, today: spentOn(t, key, ms), total: spentAll(t, ms), running: !!(db.ttimer && db.ttimer.id === t.id) });
+  const today = db.tasks.filter(t => t.day === key).map(row).sort((a, b) => a.done - b.done);
+  const run = db.ttimer && db.tasks.find(t => t.id === db.ttimer.id);
+  return {
+    today, carry: db.tasks.filter(t => t.day < key && !t.done).map(t => ({ id: t.id, t: t.t, day: t.day })),
+    later: db.tasks.filter(t => t.day > key && !t.done).length, doneCount: today.filter(t => t.done).length,
+    tracked: db.tasks.reduce((a, t) => a + spentOn(t, key, ms), 0), running: run ? { id: run.id, t: run.t, since: db.ttimer.start } : null,
+  };
+}
+// tasks that belong to the day or have time recorded on it
+const dayRows = (key, ms) => db.tasks.filter(t => t.day === key || spentOn(t, key, ms) > 0);
+function taskReport(now = new Date()) {
+  const key = dayKey(now), ms = now.getTime(), rows = dayRows(key, ms), [y, m, d] = key.split('-');
+  const lines = [`Итог за ${d}.${m}.${y}`, ...rows.map(t => `${t.done ? '✓' : '○'} ${t.t} — ${clockText(spentOn(t, key, ms))}`)];
+  if (!rows.length) lines.push('Задач нет.');
+  lines.push(`Всего: ${clockText(rows.reduce((a, t) => a + spentOn(t, key, ms), 0))} · выполнено ${rows.filter(t => t.done).length} из ${rows.length}`);
+  return lines.join('\n');
+}
+// once a day from endHour: the day in one line (null when there is nothing to sum up)
+function taskReminder(cfg, now = new Date()) {
+  const o = opts(cfg); if (!db || !o.enabled || !o.tasks || !o.notify) return null;
+  const key = dayKey(now), ms = now.getTime(); if (db.taskNotified === key || now.getHours() < o.endHour) return null;
+  const rows = dayRows(key, ms); if (!rows.length) return null;
+  const left = rows.filter(t => !t.done), total = rows.reduce((a, t) => a + spentOn(t, key, ms), 0);
+  db.taskNotified = key; save();
+  return `Итог дня: выполнено ${rows.length - left.length} из ${rows.length}, ${durText(total)}.` + (left.length ? ` Не закрыты: ${left.slice(0, 3).map(t => '«' + t.t + '»').join(', ')}${left.length > 3 ? ` и ещё ${left.length - 3}` : ''}.` : ' Всё закрыто.');
+}
+
+// export: a backup (JSON, everything) and a report (CSV, minutes per task and day)
+function taskExport(now = new Date()) {
+  const ms = now.getTime();
+  return { app: 'pc-monitor', kind: 'tasks', v: 1, exportedAt: now.toISOString(), tasks: db.tasks.map(t => ({ id: t.id, t: t.t, day: t.day, done: !!t.done, ...(t.done ? { doneDay: t.doneDay } : {}), log: taskLog(t, ms).map(a => [a[0], a[1]]) })) };
+}
+// a cell never starts like a formula (= + - @), so a task title cannot turn into one in a spreadsheet
+const csvCell = v => { let s = String(v == null ? '' : v).replace(/\r?\n/g, ' '); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+function taskCsv(period, now = new Date()) {
+  const ms = now.getTime(), end = dayKey(now);
+  const from = period === 'today' ? end : period === 'week' ? addDays(now, -6) : period === 'month' ? addDays(now, -29) : '0000-00-00';
+  const rows = [];
+  for (const t of db.tasks) {
+    const days = new Map();
+    for (const [a, b] of taskLog(t, ms)) {
+      let s = a, guard = 0;
+      while (s < b && guard++ < 400) { const k = dayKey(new Date(s)), e = Math.min(b, bounds(k)[1]); days.set(k, (days.get(k) || 0) + e - s); s = e; }
+    }
+    let any = false;
+    for (const [k, v] of days) if (k >= from && k <= end) { any = true; rows.push([k, t.t, t.done ? 'выполнена' : 'открыта', Math.round(v / 60e3)]); }
+    if (!any && t.day >= from && t.day <= end) rows.push([t.day, t.t, t.done ? 'выполнена' : 'открыта', 0]);
+  }
+  rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  return '﻿' + ['Дата;Задача;Статус;Минуты', ...rows.map(r => [csvCell(r[0]), csvCell(r[1]), csvCell(r[2]), String(r[3])].join(';'))].join('\r\n') + '\r\n';
+}
+// import: only our own JSON format and plain lines of text; nothing existing is changed or removed
+function pruneTasks(now) {
+  const cut = dayKey(new Date(now.getTime() - LIM.taskKeepDays * 864e5));
+  db.tasks = db.tasks.filter(t => !t.done || (t.doneDay || t.day) >= cut);
+}
+function taskImportJson(text, now = new Date()) {
+  let j; try { j = JSON.parse(String(text).replace(/^﻿/, '')); } catch { return NO('Файл не похож на выгрузку трекера: это не JSON'); }
+  if (!j || j.app !== 'pc-monitor' || j.kind !== 'tasks' || j.v !== 1 || !Array.isArray(j.tasks)) return NO('Это не выгрузка трекера задач PC Monitor');
+  if (j.tasks.length > 10000) return NO('В файле слишком много записей');
+  const have = new Set(db.tasks.map(t => t.id)); let added = 0, skipped = 0, bad = 0;
+  for (const x of j.tasks) {
+    const t = cleanTask(x); if (!t) { bad++; continue; }
+    if (have.has(t.id) || db.tasks.length >= LIM.tasks) { skipped++; continue; }
+    db.tasks.push(t); have.add(t.id); added++;
+  }
+  pruneTasks(now); save();
+  return { ok: true, added, skipped, bad, msg: `Добавлено: ${added}, пропущено: ${skipped}, с ошибками: ${bad}` };
+}
+function taskImportTxt(text, now = new Date()) {
+  let added = 0, skipped = 0;
+  for (const line of String(text).replace(/^﻿/, '').split(/\r?\n/).slice(0, 10000)) {
+    const t = str(line, LIM.taskText); if (!t || t.startsWith('#')) continue;
+    if (db.tasks.length >= LIM.tasks) { skipped++; continue; }
+    db.tasks.push({ id: uid(), t, day: dayKey(now), done: false, log: [] }); added++;
+  }
+  save();
+  return { ok: true, added, skipped, bad: 0, msg: `Добавлено: ${added}, пропущено: ${skipped}` };
+}
+
 function act(type, p, cfg, now = new Date()) {
   if (!db) return NO('Фокус не инициализирован'); p = p || {};
   const o = opts(cfg), key = dayKey(now);
   let r = OK;
+  if (TASK_ACTS.has(type)) { r = taskAct(type, p, key, now); if (r.ok) { pruneTasks(now); save(); } return r; }
   switch (type) {
     case 'frogAdd': r = frogAdd(p.t, o, now, null, p.est); break;
     case 'frogEst': { const f = db.frogs.find(x => x.id === p.id); if (!f) return NO('Не найдено'); f.est = EST[(EST.indexOf(f.est || 25) + 1) % EST.length]; break; }
@@ -216,9 +407,9 @@ function act(type, p, cfg, now = new Date()) {
       r = frogAdd(`${s.t} — ${g.t}`, o, now, { goalId: g.id, subId: s.id }); break;
     }
     case 'edit': {   // rename a frog / goal / subtask / habit (habit: also minutes per day)
-      const t = str(p.t, p.kind === 'habit' ? 40 : LIM.text); if (!t) return NO('Пустой текст');
+      const t = str(p.t, p.kind === 'habit' ? 40 : p.kind === 'task' ? LIM.taskText : LIM.text); if (!t) return NO('Пустой текст');
       const g = goalOf(p.goalId);
-      const x = p.kind === 'frog' ? db.frogs.find(v => v.id === p.id) : p.kind === 'goal' ? goalOf(p.id) : p.kind === 'sub' ? g && g.subs.find(v => v.id === p.id) : p.kind === 'habit' ? db.habits.find(v => v.id === p.id) : null;
+      const x = p.kind === 'frog' ? db.frogs.find(v => v.id === p.id) : p.kind === 'goal' ? goalOf(p.id) : p.kind === 'sub' ? g && g.subs.find(v => v.id === p.id) : p.kind === 'habit' ? db.habits.find(v => v.id === p.id) : p.kind === 'task' ? db.tasks.find(v => v.id === p.id) : null;
       if (!x) return NO('Не найдено');
       x.t = t; if (p.kind === 'habit' && p.min != null) x.min = minutes(p.min);
       break;
@@ -241,4 +432,4 @@ function act(type, p, cfg, now = new Date()) {
   save(); return r;
 }
 
-module.exports = { init, summary, act, tick, reminder, recommend, opts, OPT_DEFAULTS, STEPS, reset, _db: () => db };
+module.exports = { init, summary, act, tick, reminder, recommend, opts, taskTick, taskPause, taskReminder, taskReport, taskExport, taskCsv, taskImportJson, taskImportTxt, OPT_DEFAULTS, STEPS, reset, _db: () => db };

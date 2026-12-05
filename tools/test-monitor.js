@@ -120,6 +120,61 @@ const history = require('./../src/history'), os = require('os'), path = require(
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// history summary: peak, average, the most frequent culprit, the longest run under load, too little data
+{
+  const M = history.MINUTE, t0 = 1e12 - (1e12 % M), pt = (i, cpu, ram, top, cpuMax) => [t0 + i * M, cpu, cpuMax || cpu, ram, ram, 0, 0, 50, null, top];
+  const list = [pt(0, 10, 40, null), pt(1, 80, 40, 'chrome.exe', 97), pt(2, 85, 40, 'chrome.exe'), pt(3, 20, 40, null), pt(4, 30, 75, 'node.exe'), pt(5, 30, 76, 'node.exe'), pt(6, 30, 77, 'node.exe'), pt(8, 90, 40, 'chrome.exe')];
+  const sm = history.summarize(list, t0, 70);
+  assert.deepStrictEqual(sm, { minutes: 8, peak: { v: 97, t: t0 + M }, avg: 46.9, top: { name: 'chrome.exe', min: 3 }, streak: { min: 3, from: t0 + 4 * M } }, 'the longest run counts RAM too; a gap of a minute ends a run');
+  assert.strictEqual(history.summarize(list, t0 + 3 * M, 70).minutes, 5, 'only the minutes of the period count');
+  assert.strictEqual(history.summarize(list.slice(0, 4), t0, 70), null, 'less than 5 minutes of data: no summary');
+  assert.strictEqual(history.summarize([pt(0, 10, 10, null), pt(1, 10, 10, null), pt(2, 10, 10, null), pt(3, 10, 10, null), pt(4, 10, 10, null)], t0, 70).streak, null, 'a quiet period has no run under load');
+  assert.strictEqual(history.summary(5, 70), null, 'an unknown period');
+}
+
+// long load: minute averages in a row, spikes never fire, a pause per metric, a gap breaks the run, off means off
+{
+  const sus = require('../src/sustained'), M = 60e3, base = 1.7e12 - (1.7e12 % M), o = { warn: 70, minutes: 3 };
+  const run = (samples) => { const l = sus.create(), ev = []; for (const [t, cpu, ram] of samples) for (const e of l.feed({ cpu, ram }, base + t, o)) ev.push([t, e]); return ev; };
+  const mins = (n, cpu, ram, from = 0) => Array.from({ length: n * 3 }, (_, i) => [from + i * 20e3, cpu, ram]);   // 3 samples a minute
+  let ev = run([...mins(3, 80, 40), ...mins(1, 10, 10, 3 * M)]);
+  assert.deepStrictEqual(ev.map(([, e]) => e), [{ metric: 'CPU', value: 80, minutes: 3 }], 'three hot minutes: one event, at the end of the third');
+  assert.strictEqual(run(mins(2, 95, 40).concat(mins(1, 10, 10, 2 * M), mins(2, 95, 40, 3 * M), mins(1, 10, 10, 5 * M))).length, 0, 'a quiet minute resets the run');
+  assert.strictEqual(run([[0, 99, 40], [20e3, 5, 40], [40e3, 5, 40], ...mins(8, 5, 5, M)]).length, 0, 'a short spike inside a quiet minute does not count');
+  ev = run([...mins(3, 40, 85), ...mins(1, 10, 10, 3 * M)]); assert.deepStrictEqual(ev.map(([, e]) => e.metric), ['RAM']);
+  ev = run([...mins(40, 90, 40), ...mins(1, 10, 10, 40 * M)]); assert.deepStrictEqual(ev.map(([t]) => t / M), [3, 33], 'a pause of 30 minutes between two events of one metric, the second says how long it has lasted');
+  assert.strictEqual(ev[1][1].minutes, 33);
+  assert.strictEqual(run([...mins(2, 90, 40), ...mins(2, 90, 40, 10 * M), ...mins(1, 10, 10, 12 * M)]).length, 0, 'a gap (sleep) breaks the run');
+  const off = sus.create(); let n = 0; for (let i = 0; i < 20; i++) n += off.feed({ cpu: 99, ram: 99 }, base + i * 20e3, { warn: 70, minutes: 0 }).length; assert.strictEqual(n, 0, 'minutes 0 is off');
+}
+
+// pinned port alerts: two polls must agree, quiet start, one message per port a minute, five in ten minutes
+{
+  const pw = require('../src/portwatch'), S = 1e6, up = (...p) => new Map(p.map(x => [x, 100 + x])), none = new Map();
+  const w = pw.create(S);
+  assert.deepStrictEqual(w.update([3000], up(3000), S + 1e3), [], 'the first look only sets the starting point');
+  assert.deepStrictEqual(w.update([3000], none, S + 5e3), [], 'the first poll of a change is not enough');
+  assert.deepStrictEqual(w.update([3000], up(3000), S + 10e3), [], 'it flickered back: nothing happened');
+  w.update([3000], none, S + 15e3); w.update([3000], none, S + 20e3);   // confirmed but inside the quiet start
+  assert.deepStrictEqual(w.update([3000], up(3000), S + 25e3), []); assert.deepStrictEqual(w.update([3000], up(3000), S + 29e3), [], 'the first 30 s are quiet');
+  const w2 = pw.create(S), T = S + 60e3;
+  w2.update([3000], up(3000), T); w2.update([3000], none, T + 1e3);
+  assert.deepStrictEqual(w2.update([3000], none, T + 2e3), [{ port: 3000, kind: 'free', pid: 3100 }], 'two polls in a row: the port is free, with the pid that held it');
+  assert.deepStrictEqual(w2.update([3000], none, T + 3e3), [], 'said once');
+  w2.update([3000], up(3000), T + 4e3);
+  assert.deepStrictEqual(w2.update([3000], up(3000), T + 5e3), [], 'one message per port a minute');
+  w2.update([3000], none, T + 70e3);
+  assert.deepStrictEqual(w2.update([3000], none, T + 71e3), [{ port: 3000, kind: 'free', pid: 3100 }], 'a minute later it may speak again');
+  w2.update([3000], up(3000), T + 140e3);
+  assert.deepStrictEqual(w2.update([3000], up(3000), T + 141e3), [{ port: 3000, kind: 'busy', pid: 3100 }]);
+  assert.deepStrictEqual(w2.update([3000], new Map([[3000, 7]]), T + 150e3), [], 'another process taking over silently is not news');
+  assert.deepStrictEqual(w2.update([], none, T + 160e3), [], 'unpinned ports are forgotten'); assert.deepStrictEqual(w2.update([3000], none, T + 161e3), [], 'pinned again: a new starting point');
+  // five messages in ten minutes for all ports together
+  const w3 = pw.create(S), ps = [1, 2, 3, 4, 5, 6, 7], t3 = S + 60e3; w3.update(ps, up(...ps), t3); w3.update(ps, none, t3 + 1e3);
+  assert.strictEqual(w3.update(ps, none, t3 + 2e3).length, pw.CAP, 'the cap of the whole group');
+  w3.update(ps, up(...ps), t3 + 3e3); assert.strictEqual(w3.update(ps, up(...ps), t3 + 4e3).length, 0);
+}
+
 // update check: versions, pre-releases, and what may be opened
 assert(update.newer('0.13.0', '0.12.0') && update.newer('v0.100.0', '0.13.0') && update.newer('1.0.0', '0.99.99'));
 assert(!update.newer('0.12.0', '0.12.0') && !update.newer('0.11.9', '0.12.0') && !update.newer('0.13.0-beta.1', '0.12.0') && !update.newer(null, '0.12.0') && !update.newer('0.13.0', 'x'));

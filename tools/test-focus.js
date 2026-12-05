@@ -129,4 +129,104 @@ focus.reset(); focus.init(old);
 assert.strictEqual(s(1).words.due, 5); assert.strictEqual(s(2).words.due, 10); assert.strictEqual(s(3).words.due, 12); assert.strictEqual(s(3).learned.month, 12);
 w('wordKnown', 3); assert.strictEqual(focus._db().cards[WORDS[0]].due, '2026-01-17', 'next interval after 7 days is 14');
 focus.reset(); focus.init(old); assert.strictEqual(s(3).words.due, 11, 'progress survives a restart');
+
+// ---- task tracker ----
+{
+  const tdir = fs.mkdtempSync(path.join(os.tmpdir(), 'pcm-tasks-')), tc = { focus: {} };
+  const fresh = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pcm-tasks-')); focus.reset(); focus.init(d); return d; };
+  focus.reset(); focus.init(tdir);
+  const T = (y, mo, d, h = 10, mi = 0, se = 0) => new Date(y, mo - 1, d, h, mi, se);
+  const ta = (type, p, now) => focus.act(type, p, tc, now), tv = now => focus.summary(tc, now).tasks, MIN = 60e3;
+  const n0 = T(2026, 3, 10, 9);
+  assert(ta('taskAdd', { t: '  Отчёт   для  клиента ' }, n0).ok && ta('taskAdd', { t: 'Письмо' }, n0).ok);
+  assert(!ta('taskAdd', { t: '   ' }, n0).ok, 'empty title refused');
+  let v = tv(n0), A = v.today[0], B = v.today[1];
+  assert.strictEqual(A.t, 'Отчёт для клиента', 'spaces are tidied');
+  // one timer at a time; the interval of the first closes when the second starts
+  assert(ta('taskStart', { id: A.id }, T(2026, 3, 10, 10)).ok);
+  assert.strictEqual(tv(T(2026, 3, 10, 10, 30)).running.id, A.id);
+  assert.strictEqual(tv(T(2026, 3, 10, 10, 30)).today.find(x => x.id === A.id).today, 30 * MIN, 'a running task counts up to now');
+  assert(ta('taskStart', { id: B.id }, T(2026, 3, 10, 10, 20)).ok);
+  v = tv(T(2026, 3, 10, 10, 20)); assert.strictEqual(v.running.id, B.id);
+  assert.strictEqual(v.today.find(x => x.id === A.id).today, 20 * MIN, 'starting another task stops the first one');
+  assert(ta('taskStop', {}, T(2026, 3, 10, 10, 50)).ok); assert.strictEqual(tv(T(2026, 3, 10, 11)).running, null);
+  assert.strictEqual(tv(T(2026, 3, 10, 11)).today.find(x => x.id === B.id).today, 30 * MIN);
+  assert.strictEqual(tv(T(2026, 3, 10, 11)).tracked, 50 * MIN, 'the day total is the sum of the tasks');
+  // a pause shorter than a minute is glued into one interval; a longer one stays separate
+  ta('taskStart', { id: A.id }, T(2026, 3, 10, 12)); ta('taskStop', {}, T(2026, 3, 10, 12, 10));
+  ta('taskStart', { id: A.id }, T(2026, 3, 10, 12, 10, 30)); ta('taskStop', {}, T(2026, 3, 10, 12, 20));
+  assert.strictEqual(focus._db().tasks.find(x => x.id === A.id).log.length, 2, '10:00-10:20 and 12:00-12:20 (the two short ones are glued)');
+  // minutes added by hand
+  assert(!ta('taskMin', { id: A.id, min: 0 }, T(2026, 3, 10, 13)).ok && !ta('taskMin', { id: A.id, min: 481 }, T(2026, 3, 10, 13)).ok);
+  const beforeMin = tv(T(2026, 3, 10, 13)).today.find(x => x.id === A.id).today; assert(ta('taskMin', { id: A.id, min: 25 }, T(2026, 3, 10, 13)).ok);
+  assert.strictEqual(tv(T(2026, 3, 10, 13)).today.find(x => x.id === A.id).today - beforeMin, 25 * MIN);
+  // idle: the interval ends when the user left, not when the check noticed it
+  tc.focus = { taskIdleMin: 15 }; ta('taskStart', { id: B.id }, T(2026, 3, 10, 14));
+  assert.strictEqual(focus.taskTick(tc, T(2026, 3, 10, 14, 10), 60), null, 'active user: only a heartbeat');
+  const msg = focus.taskTick(tc, T(2026, 3, 10, 14, 25), 16 * 60); assert(msg && msg.includes('Таймер остановлен') && msg.includes('9 мин'), msg);
+  assert.strictEqual(tv(T(2026, 3, 10, 15)).running, null);
+  assert.strictEqual(tv(T(2026, 3, 10, 15)).today.find(x => x.id === B.id).today, 39 * MIN, '30 min earlier + 9 min until the user left (14:25 minus 16 min)');
+  tc.focus = { taskIdleMin: 0 }; ta('taskStart', { id: B.id }, T(2026, 3, 10, 16));
+  assert.strictEqual(focus.taskTick(tc, T(2026, 3, 10, 18), 7200), null, 'idle limit 0 = never'); assert(tv(T(2026, 3, 10, 18)).running);
+  focus.taskPause(T(2026, 3, 10, 16, 7)); assert.strictEqual(tv(T(2026, 3, 10, 18)).running, null, 'lock / sleep ends the interval now');
+  // the section switched off: a running timer stops
+  tc.focus = {}; ta('taskStart', { id: B.id }, T(2026, 3, 10, 17)); tc.focus = { tasks: false };
+  focus.taskTick(tc, T(2026, 3, 10, 17, 5), 0); assert.strictEqual(focus._db().ttimer, null, 'a hidden section does not count'); assert.strictEqual(focus.summary(tc, n0).tasks, null);
+  tc.focus = {};
+  // closed app: the interval ends at the last heartbeat, at most 12 h
+  ta('taskStart', { id: B.id }, T(2026, 3, 10, 19)); focus.taskTick(tc, T(2026, 3, 10, 19, 10), 0);
+  const file = path.join(tdir, 'focus.json'), saved = JSON.parse(fs.readFileSync(file, 'utf8')); assert(saved.ttimer, 'the running timer is on disk');
+  saved.ttimer.beat = saved.ttimer.start + 20 * 3600e3; fs.writeFileSync(file, JSON.stringify(saved)); focus.reset(); focus.init(tdir);
+  assert.strictEqual(focus._db().ttimer, null); const bb = focus._db().tasks.find(x => x.id === B.id), last = bb.log[bb.log.length - 1];
+  assert.strictEqual(last[1] - last[0], 12 * 3600e3, 'a forgotten timer is cut at 12 hours');
+  ta('taskRemove', { id: B.id }, T(2026, 3, 10, 20)); ta('taskAdd', { t: 'B2' }, T(2026, 3, 10, 20)); B = tv(T(2026, 3, 10, 20)).today.find(x => x.t === 'B2');
+  // done / carry / tomorrow
+  assert(ta('taskToggle', { id: A.id }, T(2026, 3, 10, 20)).ok); assert.strictEqual(tv(T(2026, 3, 10, 20)).doneCount, 1);
+  assert(!ta('taskStart', { id: A.id }, T(2026, 3, 10, 20)).ok, 'a finished task does not start');
+  assert.strictEqual(tv(T(2026, 3, 11)).carry.length, 1, 'yesterday open task is offered'); assert.strictEqual(tv(T(2026, 3, 11)).carry[0].t, 'B2');
+  assert(ta('taskCarry', { id: B.id }, T(2026, 3, 11)).ok); assert.strictEqual(tv(T(2026, 3, 11)).carry.length, 0); assert.strictEqual(tv(T(2026, 3, 11)).today.length, 1);
+  ta('taskAdd', { t: 'C' }, T(2026, 3, 11)); ta('taskAdd', { t: 'D' }, T(2026, 3, 11));
+  assert(ta('taskTomorrowAll', {}, T(2026, 3, 11, 18)).ok); v = tv(T(2026, 3, 11, 18)); assert.strictEqual(v.today.length, 0); assert.strictEqual(v.later, 3, 'moved to tomorrow');
+  assert.strictEqual(tv(T(2026, 3, 12)).today.length, 3);
+  // end of day: the list and the reminder
+  tc.focus = { endHour: 18 }; fresh();
+  assert.strictEqual(focus.taskReminder(tc, T(2026, 3, 10, 19)), null, 'no tasks, nothing to sum up');
+  ta('taskAdd', { t: 'Первая' }, T(2026, 3, 10, 9)); ta('taskAdd', { t: 'Вторая' }, T(2026, 3, 10, 9)); const ids = tv(T(2026, 3, 10, 9)).today.map(x => x.id);
+  ta('taskStart', { id: ids[0] }, T(2026, 3, 10, 9, 30)); ta('taskToggle', { id: ids[0] }, T(2026, 3, 10, 10, 15));
+  assert.strictEqual(focus.taskReminder(tc, T(2026, 3, 10, 17, 59)), null, 'not before endHour');
+  const rem = focus.taskReminder(tc, T(2026, 3, 10, 18)); assert(rem && rem.includes('выполнено 1 из 2') && rem.includes('45 мин') && rem.includes('«Вторая»'), rem);
+  assert.strictEqual(focus.taskReminder(tc, T(2026, 3, 10, 19)), null, 'once a day');
+  tc.focus = { endHour: 18, notify: false }; assert.strictEqual(focus.taskReminder(tc, T(2026, 3, 12, 19)), null, 'notifications off'); tc.focus = {};
+  assert.strictEqual(focus.taskReport(T(2026, 3, 10, 20)), 'Итог за 10.03.2026\n✓ Первая — 0:45\n○ Вторая — 0:00\nВсего: 0:45 · выполнено 1 из 2');
+  // 90 days
+  ta('taskAdd', { t: 'Старая' }, T(2026, 3, 10)); ta('taskToggle', { id: tv(T(2026, 3, 10)).today.find(x => x.t === 'Старая').id }, T(2026, 3, 10, 12));
+  ta('taskAdd', { t: 'Новая' }, T(2026, 6, 20)); assert(!focus._db().tasks.some(x => x.t === 'Старая') && focus._db().tasks.some(x => x.t === 'Новая'), 'finished tasks older than 90 days go away');
+  // the log is folded, not truncated
+  fresh(); ta('taskAdd', { t: 'Много' }, T(2026, 3, 10)); const mid = tv(T(2026, 3, 10)).today[0].id;
+  for (let i = 0; i < 230; i++) ta('taskMin', { id: mid, min: 1 }, T(2026, 3, 10, 12, 0, 0));
+  const lg = focus._db().tasks[0].log; assert(lg.length <= 200); assert.strictEqual(lg.reduce((a, [x, y]) => a + y - x, 0), 230 * MIN, 'no minute is lost when intervals are merged');
+  // export / import
+  fresh(); ta('taskAdd', { t: 'Экспорт' }, T(2026, 3, 10)); const eid = tv(T(2026, 3, 10)).today[0].id; ta('taskStart', { id: eid }, T(2026, 3, 10, 23, 30)); ta('taskStop', {}, T(2026, 3, 11, 0, 30));
+  ta('taskAdd', { t: '=HYPERLINK("http://evil","x")' }, T(2026, 3, 11)); ta('taskAdd', { t: 'Кавычки "в" тексте' }, T(2026, 3, 11));
+  const ex = focus.taskExport(T(2026, 3, 11, 9));
+  assert.strictEqual(ex.kind, 'tasks'); assert.strictEqual(ex.tasks.length, 3); assert.deepStrictEqual(Object.keys(ex.tasks[0]).sort(), ['day', 'done', 'id', 'log', 't']);
+  const csv = focus.taskCsv('all', T(2026, 3, 11, 9)), rowsCsv = csv.split('\r\n');
+  assert(csv.startsWith('﻿Дата;Задача;Статус;Минуты'));
+  assert(rowsCsv.includes('"2026-03-10";"Экспорт";"открыта";30') && rowsCsv.includes('"2026-03-11";"Экспорт";"открыта";30'), 'one interval over midnight is split between the two days');
+  assert(csv.includes('"\'=HYPERLINK(""http://evil"",""x"")"'), 'a title that looks like a formula is neutralised and quotes are doubled'); assert(csv.includes('"Кавычки ""в"" тексте"'));
+  assert(!focus.taskCsv('today', T(2026, 3, 11, 9)).includes('"2026-03-10"'), 'the period limits the rows');
+  fresh();
+  let r = focus.taskImportJson(JSON.stringify(ex), T(2026, 3, 11, 9)); assert.deepStrictEqual([r.ok, r.added, r.skipped, r.bad], [true, 3, 0, 0]);
+  assert.strictEqual(tv(T(2026, 3, 11, 9)).tracked, 30 * MIN, 'the time comes back with the tasks');
+  r = focus.taskImportJson(JSON.stringify(ex), T(2026, 3, 11, 9)); assert.deepStrictEqual([r.added, r.skipped], [0, 3], 'the same file twice adds nothing');
+  assert(!focus.taskImportJson('not json at all', new Date()).ok); assert(!focus.taskImportJson('{"app":"x","kind":"tasks","v":1,"tasks":[]}', new Date()).ok); assert(!focus.taskImportJson('{"app":"pc-monitor","kind":"tasks","v":2,"tasks":[]}', new Date()).ok);
+  const evil = { app: 'pc-monitor', kind: 'tasks', v: 1, tasks: [{ id: 'a b', t: 'x', day: '2026-03-10' }, { id: 'ok1', t: 'Ok', day: '2026-13-40' }, { id: 'ok2', t: '', day: '2026-03-10' }, { id: 'ok3', t: 'Годная', day: '2026-03-10', log: [[1, 2], [1.7e12, 1.7e12 + 99 * 3600e3], [1.7e12, 1.7e12 + 600e3], 'x', null] }, 5, null, { id: 'ok4', t: 'P', day: '2026-03-10' }] };
+  r = focus.taskImportJson(JSON.stringify(evil), T(2026, 3, 11, 9)); assert.deepStrictEqual([r.added, r.bad], [2, 5], 'broken entries are counted, good ones come through');
+  assert.deepStrictEqual(focus._db().tasks.find(x => x.id === 'ok3').log, [[1.7e12, 1.7e12 + 600e3]], 'only sane intervals are kept');
+  const big = { app: 'pc-monitor', kind: 'tasks', v: 1, tasks: Array.from({ length: 600 }, (_, i) => ({ id: 'n' + i, t: 'T' + i, day: '2026-03-11' })) };
+  fresh(); r = focus.taskImportJson(JSON.stringify(big), T(2026, 3, 11)); assert.strictEqual(focus._db().tasks.length, 500, 'at most 500 tasks'); assert.strictEqual(r.skipped, 100);
+  fresh(); r = focus.taskImportTxt('﻿Первая\r\n\r\n# комментарий\n  Вторая  \n' + 'х'.repeat(300) + '\n', T(2026, 3, 11)); assert.deepStrictEqual([r.ok, r.added], [true, 3]);
+  assert.deepStrictEqual(tv(T(2026, 3, 11)).today.map(x => x.t.length), [6, 6, 200], 'one task per line, comments and empty lines skipped, long lines cut'); assert(tv(T(2026, 3, 11)).today.every(x => !x.done && x.today === 0));
+  assert.strictEqual(new Set(focus._db().tasks.map(x => x.id)).size, 3, 'ids made in one millisecond differ');
+}
 console.log('focus: all checks passed');
