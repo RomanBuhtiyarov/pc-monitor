@@ -515,7 +515,13 @@ function focusStrip(f) {   // compact sections for the always-on-screen widget
   if (o.frogs) h += sec('🐸 Съесть лягушку', `<span class="cnt" title="Помидоров сегодня">🍅 ${f.pomoToday}</span>`,
     (f.frogs.length ? f.frogs.map(x => `<div class="fr ${x.done ? 'dn' : ''}">${fzb('frogToggle', x.id, x.done ? '✓' : '', 'ck')}<span title="${esc(x.t)}">${esc(x.t)}</span>${frogCtl(f, x)}</div>`).join('') : '<div class="fr mt">лягушки не выбраны</div>')
     + (f.frogs.length < o.frogsMax ? '<div class="fr"><button class="gh" data-openpanel="1" title="Откроется панель: раздел «Фокус» → Съесть лягушку">＋ добавить лягушку</button></div>' : ''));
-  if (o.tasks && f.tasks && f.tasks.running) { const r = f.tasks.running; h += sec('⏱ Задача', `<span class="cnt">${tClock(f.tasks.tracked)} сегодня</span>`, `<div class="fr"><span title="${esc(r.t)}">▶ ${esc(r.t)} — ${tSec(Date.now() - r.since)}</span>${fzb('taskStop', r.id, '■', 'run', 'title="Остановить таймер"')}</div>`); }
+  if (o.tasks && f.tasks) {   // tasks of the day: unfinished first, start / stop right here; adding is done in the panel
+    const t = f.tasks, rows = t.today.slice(0, 6);
+    h += sec('⏱ Трекер задач', `<span class="cnt" title="Выполнено / всего, время за сегодня">${t.doneCount}/${t.today.length} · ${tClock(t.tracked)}</span>`,
+      (rows.length ? rows.map(x => `<div class="fr ${x.done ? 'dn' : ''}">${fzb('taskToggle', x.id, x.done ? '✓' : '', 'ck')}<span title="${esc(x.t)}">${esc(x.t)}</span><small class="pm">${tClock(x.today)}</small>${x.done ? '' : x.running ? fzb('taskStop', x.id, '■ ' + tSec(Date.now() - t.running.since), 'run', 'title="Остановить таймер"') : fzb('taskStart', x.id, '▶', 'ok', 'title="Запустить таймер"')}</div>`).join('') : '<div class="fr mt">задач на сегодня нет</div>')
+      + (t.today.length > rows.length ? `<div class="fr mt">и ещё ${t.today.length - rows.length} — в панели</div>` : '')
+      + '<div class="fr"><button class="gh" data-openpanel="1" title="Откроется панель: раздел «Фокус» → Трекер задач">＋ добавить задачу</button></div>');
+  }
   if (o.goals) h += sec('🎯 Цели дня', '', goalsBody(f));
   if (o.lang) { const g = f.habits.find(b => b.word); h += sec('🇩🇪 Изучаем язык', counter(f), `${wordCard(f)}${wordStat(f)}${g ? `<div class="hbs">${hbt(g)}</div>` : ''}`); }
   const other = o.habits ? f.habits.filter(b => !b.word) : [];
