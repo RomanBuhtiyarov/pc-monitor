@@ -389,6 +389,10 @@ ipcMain.handle('tasks-import', async (_e, { format } = {}) => {
     broadcast(); return { ok: !!r.ok, msg: r.msg };
   } catch { return { ok: false, msg: 'Не удалось прочитать файл' }; }
 });
+ipcMain.handle('phrase-copy', (_e, withTranslation) => {
+  const ph = focus.summary(cfg).phrase; if (!ph) return { ok: false };
+  clipboard.writeText(withTranslation === true ? ph.de + '\n' + ph.ru : ph.de); return { ok: true };
+});
 ipcMain.handle('tasks-copy', () => { clipboard.writeText(focus.taskReport()); return { ok: true }; });
 ipcMain.on('open-panel', togglePanel);
 ipcMain.on('close-panel', () => panel && !panel.isDestroyed() && panel.close());

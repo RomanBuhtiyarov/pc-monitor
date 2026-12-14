@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('api', {
   openUpdate: () => ipcRenderer.invoke('open-update'),
   tasksExport: (format, period) => ipcRenderer.invoke('tasks-export', { format, period }),
   tasksImport: format => ipcRenderer.invoke('tasks-import', { format }),
+  phraseCopy: withTranslation => ipcRenderer.invoke('phrase-copy', withTranslation),
   tasksCopy: () => ipcRenderer.invoke('tasks-copy'),
   focus: (type, p) => ipcRenderer.invoke('focus', { type, p }),
   focusSettings: p => ipcRenderer.invoke('focus-settings', p),

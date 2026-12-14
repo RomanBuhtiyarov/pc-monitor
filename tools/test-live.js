@@ -57,8 +57,8 @@ const readSettings = () => JSON.parse(fs.readFileSync(path.join(profile, 'settin
 async function launch() {
   const app = spawnKid(path.join(root, 'node_modules/electron/dist/electron.exe'), [root, '--user-data-dir=' + profile, `--remote-debugging-port=${DBG}`, `--inspect=${INSPECT}`], { stdio: 'ignore', env: { ...process.env, PC_MONITOR_KEEP_PANEL: '1' } });
   const m = await mainProc();
-  // count the main process's https requests and keep "opened" addresses instead of opening the browser
-  await m(`(() => { const r = process.mainModule.require, https = r('https'), g = https.get; global.__https = []; https.get = (...a) => { __https.push(String(a[0])); return g.apply(https, a); }; const sh = r('electron').shell; global.__opened = []; sh.openExternal = u => { __opened.push(u); return Promise.resolve(); }; return 1; })()`);
+  // count the main process's https requests and keep "opened" addresses instead of opening the browser; the user's clipboard is not touched
+  await m(`(() => { const r = process.mainModule.require, https = r('https'), g = https.get; global.__https = []; https.get = (...a) => { __https.push(String(a[0])); return g.apply(https, a); }; const sh = r('electron').shell; global.__opened = []; sh.openExternal = u => { __opened.push(u); return Promise.resolve(); }; const cb = r('electron').clipboard; let clip = ''; cb.writeText = t => { clip = String(t); }; cb.readText = () => clip; return 1; })()`);
   return { app, m };
 }
 async function quit(app, m, socks) {
@@ -146,7 +146,7 @@ async function main() {
     check('the pinned port is saved and shown first', JSON.stringify(readSettings().favPorts) === '[5199]' && await p(`[...document.querySelectorAll('.pn')].map(x => x.textContent)[0] === '5199'`));
     const lim = await p(`(async () => { let n = 0; for (let i = 6000; i < 6014; i++) if ((await api.portFav(i, true)).ok) n++; const last = await api.portFav(7000, true); for (let i = 6000; i < 6014; i++) await api.portFav(i, false); return { n, last }; })()`);
     check('at most 12 ports can be pinned', lim && lim.n === 11 && lim.last.ok === false, JSON.stringify(lim));
-    // copying: only when this session has a working clipboard
+    // copying: the clipboard is the in-memory stand-in set up in launch()
     const probe = await m(`(() => { const c = process.mainModule.require('electron').clipboard; c.writeText('probe'); return c.readText(); })()`);
     if (probe !== 'probe') skip('"copy" puts the address into the clipboard', 'the clipboard is not available in this session');
     else { await p(`document.querySelector('button[data-copy="5199"]').click()`); await sleep(500); check('"copy" puts the address into the clipboard', await m(`process.mainModule.require('electron').clipboard.readText()`) === 'http://localhost:5199'); }
@@ -229,6 +229,26 @@ async function main() {
     check('a foreign JSON is refused', (await p(`api.tasksImport('json')`)).ok === false);
     await act('taskToggle', { id }); await act('taskTomorrowAll', {}); s = await f();
     check('"to tomorrow" moves the unfinished tasks away and keeps the done one', s.today.length === 1 && s.today[0].done && s.later >= 3, JSON.stringify({ today: s.today.length, later: s.later }));
+    await act('taskAdd', { t: 'Live-тест П' });
+    await until(async () => (await f()).today.some(x => x.t === 'Live-тест П'), 8000, 300);
+    const idP = (await f()).today.find(x => x.t === 'Live-тест П').id;
+    await act('taskMode', { id: idP });
+    check('pomodoro mode: the widget offers a 15-minute pomodoro', await until(() => w(`!!document.querySelector('button.md.on') && document.body.textContent.includes('▶ 15:00')`), 12000, 400) != null);
+    await act('taskStart', { id: idP }); await sleep(2500);
+    const pm = (await f()).today.find(x => x.id === idP);
+    check('the pomodoro counts down', pm.running && pm.pomo.left < 15 * 60e3 && pm.pomo.left > 14 * 60e3, JSON.stringify(pm.pomo));
+    await act('taskStop', {});
+    // the phrase of the day: copy without and with the translation
+    const clip = () => m(`process.mainModule.require('electron').clipboard.readText()`);
+    const probe2 = await m(`(() => { const c = process.mainModule.require('electron').clipboard; c.writeText('probe'); return c.readText(); })()`);
+    if (probe2 !== 'probe') skip('the phrase is copied', 'the clipboard is not available in this session');
+    else {
+      const ph = await w('lastD.focus.phrase');
+      await w(`document.querySelector('button[data-phcopy]').click()`); await sleep(500);
+      check('the phrase is copied without the translation', await clip() === ph.de, await clip());
+      await w(`document.querySelector('button[data-reveal="ph"]').click()`); await w(`document.querySelector('button[data-phcopy]').click()`); await sleep(500);
+      check('with the translation open both are copied', (await clip()).replace(/\r/g, '') === ph.de + '\n' + ph.ru, await clip());
+    }
     // switching the section off through the settings hides it and keeps the data
     await act('taskStart', { id: id2 }).catch(() => { });
     await p(`api.focusSettings({ tasks: false })`);

@@ -5,6 +5,7 @@ const { WORDS, PHRASES, SENTENCES } = require('./focus-data');
 const isPhraseHabit = h => /фраз|phrase|satz|sätze/i.test(h.t);   // such a habit button opens a German sentence
 
 const EST = [15, 20, 25, 30, 40];   // pomodoro length choices for a frog, minutes
+const TASK_POMO = 15 * 60e3;         // one pomodoro of a tracker task in "pomodoro" mode
 const LIM = { goals: 20, subs: 50, habits: 8, text: 120, keepDays: 60, tasks: 500, log: 200, taskText: 200, taskKeepDays: 90 };
 const OPT_DEFAULTS = { enabled: true, frogs: true, lang: true, habits: true, goals: true, phrase: true, frogsMax: 2, remindHour: 14, notify: true, newPerDay: 5, tasks: true, endHour: 18, taskIdleMin: 15 };
 const STEPS = [1, 3, 7, 14, 30];   // spaced repetition: days until the next review after the 1st..5th "know"
@@ -43,7 +44,7 @@ function init(dir) {
     for (const k of ['learned', 'pomo']) if (j[k] && typeof j[k] === 'object') db[k] = j[k];
     if (j.timer && Number.isFinite(j.timer.end)) db.timer = j.timer;
     if (Array.isArray(j.tasks)) db.tasks = j.tasks.map(cleanTask).filter(Boolean).slice(0, LIM.tasks);
-    if (j.ttimer && typeof j.ttimer.id === 'string' && Number.isFinite(j.ttimer.start)) db.ttimer = { id: j.ttimer.id, start: j.ttimer.start, beat: Number.isFinite(j.ttimer.beat) ? j.ttimer.beat : j.ttimer.start };
+    if (j.ttimer && typeof j.ttimer.id === 'string' && Number.isFinite(j.ttimer.start)) db.ttimer = { id: j.ttimer.id, start: j.ttimer.start, beat: Number.isFinite(j.ttimer.beat) ? j.ttimer.beat : j.ttimer.start, ...(Number.isFinite(j.ttimer.end) ? { end: j.ttimer.end } : {}) };
     if (typeof j.taskNotified === 'string') db.taskNotified = j.taskNotified;
     for (const h of db.habits) if (!h.days || typeof h.days !== 'object') h.days = {};
     recoverTimer(Date.now());   // the app was closed while a task timer ran
@@ -187,14 +188,22 @@ function cleanTask(x) {   // anything that comes from a file is rebuilt field by
   const id = typeof x.id === 'string' && /^[\w-]{1,40}$/.test(x.id) ? x.id : null, t = str(x.t, LIM.taskText);
   if (!id || !t || !validDay(x.day)) return null;
   const task = { id, t, day: x.day, done: !!x.done, log: (Array.isArray(x.log) ? x.log : []).filter(okInterval).slice(0, LIM.log).map(a => [Math.round(a[0]), Math.round(a[1])]) };
+  if (x.mode === 'pomo') task.mode = 'pomo';
   if (task.done) task.doneDay = validDay(x.doneDay) ? x.doneDay : x.day;
   return task;
 }
 const bounds = key => { const [y, m, d] = key.split('-').map(Number); return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()]; };
-const taskLog = (t, ms) => db.ttimer && db.ttimer.id === t.id ? t.log.concat([[db.ttimer.start, Math.max(ms, db.ttimer.start)]]) : t.log;
+const capEnd = (tm, ms) => tm.end ? Math.min(ms, tm.end) : ms;   // a pomodoro never counts past its 15 minutes
+const taskLog = (t, ms) => db.ttimer && db.ttimer.id === t.id ? t.log.concat([[db.ttimer.start, Math.max(capEnd(db.ttimer, ms), db.ttimer.start)]]) : t.log;
 const spentOn = (t, key, ms) => { const [s, e] = bounds(key); return taskLog(t, ms).reduce((a, [x, y]) => a + Math.max(0, Math.min(y, e) - Math.max(x, s)), 0); };
 const spentAll = (t, ms) => taskLog(t, ms).reduce((a, [x, y]) => a + Math.max(0, y - x), 0);
 const durText = ms => { const m = Math.round(ms / 60e3), h = Math.floor(m / 60); return h ? `${h} ч ${m % 60} мин` : `${m} мин`; };
+// when the running pomodoro of this task ends: what is left of the current 15 minutes, counted from now
+function setPomoEnd(t, ms) {
+  const tm = db.ttimer; if (!tm || tm.id !== t.id) return;
+  delete tm.end;
+  if (t.mode === 'pomo') tm.end = ms + TASK_POMO - spentAll(t, ms) % TASK_POMO;
+}
 const clockText = ms => { const m = Math.round(ms / 60e3); return Math.floor(m / 60) + ':' + pad(m % 60); };
 
 // more than LIM.log intervals: everything before today is folded into one interval per day (the daily totals stay exact)
@@ -215,7 +224,7 @@ let lastBeatSave = 0;
 function stopTaskTimer(end, now) {
   const tm = db.ttimer; if (!tm) return null;
   db.ttimer = null; const t = db.tasks.find(x => x.id === tm.id);
-  if (t) pushInterval(t, tm.start, Math.max(tm.start, end), now);
+  if (t) pushInterval(t, tm.start, Math.max(tm.start, capEnd(tm, end)), now);
   return t || null;
 }
 // every metrics tick: the timer's heartbeat, and the stop when the user has been away (idleSec = seconds without input)
@@ -223,9 +232,14 @@ function taskTick(cfg, now = new Date(), idleSec = 0) {
   const tm = db && db.ttimer; if (!tm) return null;
   const o = opts(cfg), ms = now.getTime();
   if (!o.enabled || !o.tasks) { stopTaskTimer(ms, ms); save(); return null; }   // a hidden section does not keep counting
-  if (o.taskIdleMin > 0 && idleSec >= o.taskIdleMin * 60) {
+  if (o.taskIdleMin > 0 && idleSec >= o.taskIdleMin * 60 && !(tm.end && ms - idleSec * 1000 >= tm.end)) {
     const end = Math.max(tm.start, ms - idleSec * 1000), t = stopTaskTimer(end, ms); save();
     return t ? `Таймер остановлен: ${o.taskIdleMin} мин без клавиатуры и мыши. По задаче «${t.t}» записано ${durText(end - tm.start)}.` : null;
+  }
+  if (tm.end && ms >= tm.end) {
+    const t = stopTaskTimer(tm.end, ms); save();
+    if (!t || ms - tm.end >= 10 * 60e3) return null;   // ran out long ago (PC asleep): no stale notification
+    return `Помидорка 15 мин готова: «${t.t}» (всего ${Math.floor(spentAll(t, ms) / TASK_POMO)}). Сделай перерыв 5 минут.`;
   }
   tm.beat = ms; if (ms - lastBeatSave >= 60e3) { lastBeatSave = ms; save(); }
   return null;
@@ -260,25 +274,27 @@ function taskAct(type, p, key, now) {
     case 'taskStart':
       if (t.done) return NO('Задача уже выполнена');
       if (db.ttimer && db.ttimer.id === t.id) return OK;
-      stopTaskTimer(ms, ms); db.ttimer = { id: t.id, start: ms, beat: ms }; t.day = key; lastBeatSave = ms; return OK;   // one timer at a time; starting an old task brings it to today
+      stopTaskTimer(ms, ms); db.ttimer = { id: t.id, start: ms, beat: ms }; setPomoEnd(t, ms); t.day = key; lastBeatSave = ms; return OK;   // one timer at a time; starting an old task brings it to today
     case 'taskToggle':
       t.done = !t.done; if (t.done) { if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); t.doneDay = key; } else delete t.doneDay;
       return OK;
     case 'taskRemove': if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); db.tasks = db.tasks.filter(x => x !== t); return OK;
     case 'taskMin': {   // forgot to start the timer: add minutes that ended just now
       const m = Math.round(+p.min); if (!(m >= 1 && m <= 480)) return NO('Минуты: от 1 до 480');
-      t.log.push([ms - m * 60e3, ms]); if (t.log.length > LIM.log) compactLog(t, ms); return OK;
+      t.log.push([ms - m * 60e3, ms]); if (t.log.length > LIM.log) compactLog(t, ms); setPomoEnd(t, ms); return OK;
     }
+    case 'taskMode': if (t.mode === 'pomo') delete t.mode; else t.mode = 'pomo'; setPomoEnd(t, ms); return OK;
     case 'taskCarry': if (!t.done) t.day = key; return OK;
     case 'taskTomorrow': if (db.ttimer && db.ttimer.id === t.id) stopTaskTimer(ms, ms); if (!t.done) t.day = addDays(now, 1); return OK;
   }
   return NO('Неизвестное действие');
 }
-const TASK_ACTS = new Set(['taskAdd', 'taskStart', 'taskStop', 'taskToggle', 'taskRemove', 'taskMin', 'taskCarry', 'taskCarryAll', 'taskTomorrow', 'taskTomorrowAll']);
+const TASK_ACTS = new Set(['taskAdd', 'taskStart', 'taskStop', 'taskToggle', 'taskRemove', 'taskMin', 'taskMode', 'taskCarry', 'taskCarryAll', 'taskTomorrow', 'taskTomorrowAll']);
 
 function taskView(key, now) {
   const ms = now.getTime();
-  const row = t => ({ id: t.id, t: t.t, done: !!t.done, today: spentOn(t, key, ms), total: spentAll(t, ms), running: !!(db.ttimer && db.ttimer.id === t.id) });
+  const pomoOf = (t, total, running) => t.mode !== 'pomo' ? null : { done: Math.floor(total / TASK_POMO), left: running && db.ttimer.end ? Math.max(0, db.ttimer.end - ms) : TASK_POMO - total % TASK_POMO };
+  const row = t => { const total = spentAll(t, ms), running = !!(db.ttimer && db.ttimer.id === t.id); return { id: t.id, t: t.t, done: !!t.done, today: spentOn(t, key, ms), total, running, pomo: pomoOf(t, total, running) }; };
   const today = db.tasks.filter(t => t.day === key).map(row).sort((a, b) => a.done - b.done);
   const run = db.ttimer && db.tasks.find(t => t.id === db.ttimer.id);
   return {
@@ -309,7 +325,7 @@ function taskReminder(cfg, now = new Date()) {
 // export: a backup (JSON, everything) and a report (CSV, minutes per task and day)
 function taskExport(now = new Date()) {
   const ms = now.getTime();
-  return { app: 'pc-monitor', kind: 'tasks', v: 1, exportedAt: now.toISOString(), tasks: db.tasks.map(t => ({ id: t.id, t: t.t, day: t.day, done: !!t.done, ...(t.done ? { doneDay: t.doneDay } : {}), log: taskLog(t, ms).map(a => [a[0], a[1]]) })) };
+  return { app: 'pc-monitor', kind: 'tasks', v: 1, exportedAt: now.toISOString(), tasks: db.tasks.map(t => ({ id: t.id, t: t.t, day: t.day, done: !!t.done, ...(t.done ? { doneDay: t.doneDay } : {}), ...(t.mode ? { mode: t.mode } : {}), log: taskLog(t, ms).map(a => [a[0], a[1]]) })) };
 }
 // a cell never starts like a formula (= + - @), so a task title cannot turn into one in a spreadsheet
 const csvCell = v => { let s = String(v == null ? '' : v).replace(/\r?\n/g, ' '); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };

@@ -229,4 +229,32 @@ focus.reset(); focus.init(old); assert.strictEqual(s(3).words.due, 11, 'progress
   assert.deepStrictEqual(tv(T(2026, 3, 11)).today.map(x => x.t.length), [6, 6, 200], 'one task per line, comments and empty lines skipped, long lines cut'); assert(tv(T(2026, 3, 11)).today.every(x => !x.done && x.today === 0));
   assert.strictEqual(new Set(focus._db().tasks.map(x => x.id)).size, 3, 'ids made in one millisecond differ');
 }
+// pomodoro mode of a tracker task: 15-minute pieces, the timer stops by itself, nothing is lost
+{
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pcm-pomo-')), cfg = { focus: {} }, MIN = 60e3;
+  const T = (h, m = 0) => new Date(2026, 2, 10, h, m), ta = (type, p, now) => focus.act(type, p, cfg, now), row = now => focus.summary(cfg, now).tasks.today[0];
+  focus.reset(); focus.init(dir);
+  ta('taskAdd', { t: 'П' }, T(9)); const id = row(T(9)).id;
+  assert.strictEqual(row(T(9)).pomo, null, 'plain timer by default');
+  ta('taskMin', { id, min: 20 }, T(9, 30)); assert(ta('taskMode', { id }, T(9, 30)).ok);
+  assert.deepStrictEqual(row(T(9, 30)).pomo, { done: 1, left: 10 * MIN }, 'time already spent is cut into pomodoros');
+  ta('taskStart', { id }, T(10)); assert.strictEqual(row(T(10, 4)).pomo.left, 6 * MIN);
+  assert.strictEqual(focus.taskTick(cfg, T(10, 9), 0), null);
+  const msg = focus.taskTick(cfg, T(10, 11), 0); assert(msg && msg.includes('Помидорка') && msg.includes('всего 2'), msg);
+  assert.strictEqual(focus._db().ttimer, null); assert.strictEqual(row(T(11)).total, 30 * MIN, 'stops exactly at the boundary');
+  assert.deepStrictEqual(row(T(11)).pomo, { done: 2, left: 15 * MIN });
+  // switching the mode while running; idle before the end is still an idle stop
+  ta('taskStart', { id }, T(12)); ta('taskMode', { id }, T(12, 5)); assert(!focus._db().ttimer.end, 'plain timer has no end');
+  ta('taskMode', { id }, T(12, 5)); assert.strictEqual(row(T(12, 5)).pomo.left, 10 * MIN);
+  cfg.focus = { taskIdleMin: 5 }; assert(focus.taskTick(cfg, T(12, 14), 6 * 60).includes('Таймер остановлен')); cfg.focus = {};
+  assert.strictEqual(row(T(13)).total, 38 * MIN);
+  // closed app: restored from disk, never counts past the end of the pomodoro
+  ta('taskStart', { id }, T(14)); focus.taskTick(cfg, T(14, 2), 0);
+  const file = path.join(dir, 'focus.json'), j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  j.ttimer.beat = j.ttimer.start + 60 * MIN; fs.writeFileSync(file, JSON.stringify(j)); focus.reset(); focus.init(dir);
+  assert.strictEqual(row(T(16)).total, 45 * MIN); assert.strictEqual(row(T(16)).pomo.done, 3, 'the mode survives a restart');
+  const ex = focus.taskExport(T(16)); focus.reset(); assert.strictEqual(focus.taskImportJson(JSON.stringify(ex), T(16)).added, 1);
+  assert.strictEqual(focus._db().tasks[0].mode, 'pomo', 'the mode survives export and import');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
 console.log('focus: all checks passed');
