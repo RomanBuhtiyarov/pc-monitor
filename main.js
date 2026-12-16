@@ -27,7 +27,7 @@ const saveCfg = () => { try { fs.writeFileSync(cfgFile, JSON.stringify(cfg, null
 const SCAN_STEPS = [30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600];   // CPU scanner interval choices, seconds
 const scanSec = () => SCAN_STEPS.includes(cfg.scanSec) ? cfg.scanSec : 60;
 let tray, widget, panel, dialogOpen = false;   // dialogOpen: a file dialog is shown, the panel must not close when it loses focus
-let stats = { cpu: 0, ram: 0, ramUsedGB: 0, ramTotalGB: 0, disk: 0, gpu: null, rx: 0, tx: 0 };
+let stats = { cpu: 0, ram: 0, ramUsedGB: 0, ramTotalGB: 0, disk: 0, diskName: '', disks: [], gpu: null, rx: 0, tx: 0 };
 let statsSeq = 0;
 const speed = { running: false, phase: null, live: null, partial: {}, result: null, history: [] };
 let analysis = null, level = 0, worst = { name: 'CPU', v: 0 };
@@ -61,7 +61,7 @@ function evaluate() {
   const items = [
     { name: 'CPU', v: stats.cpu, l: lvlOf(stats.cpu, cfg.warn, cfg.crit) },
     { name: 'RAM', v: stats.ram, l: lvlOf(stats.ram, cfg.warn, cfg.crit) },
-    { name: 'Диск', v: stats.disk, l: lvlOf(stats.disk, cfg.diskWarn, cfg.diskCrit) },
+    { name: stats.diskName ? 'Диск ' + stats.diskName : 'Диск', v: stats.disk, l: lvlOf(stats.disk, cfg.diskWarn, cfg.diskCrit) },
   ];
   if (stats.gpu != null) items.push({ name: 'GPU', v: stats.gpu, l: lvlOf(stats.gpu, cfg.warn, cfg.crit) });
   items.sort((a, b) => b.l - a.l || b.v - a.v);
@@ -72,7 +72,7 @@ function updateTray() {
   if (!tray) return;
   const key = Math.round(worst.v) + ':' + level;
   if (key !== lastIconKey) { lastIconKey = key; tray.setImage(makeIcon(worst.v, level)); }
-  tray.setToolTip(`PC Monitor\nCPU ${stats.cpu.toFixed(0)}%  RAM ${stats.ram.toFixed(0)}%  Диск ${stats.disk.toFixed(0)}%` + (stats.gpu != null ? `  GPU ${stats.gpu.toFixed(0)}%` : ''));
+  tray.setToolTip(`PC Monitor\nCPU ${stats.cpu.toFixed(0)}%  RAM ${stats.ram.toFixed(0)}%  ${stats.disks.length > 1 ? stats.disks.map(d => `${d.id} ${d.pct.toFixed(0)}%`).join('  ') : 'Диск ' + stats.disk.toFixed(0) + '%'}` + (stats.gpu != null ? `  GPU ${stats.gpu.toFixed(0)}%` : ''));
 }
 function maybeNotify() {
   if (!cfg.notify || level < 2 || Date.now() - lastNotify < 10 * 60e3 || prevLevel === 2) return;
@@ -167,8 +167,31 @@ async function portPoll() {
     }
   } catch (e) { console.error(e); } finally { portPolling = false; }
 }
+// Fill level of every fixed volume (internal SSD/HDD and USB hard disks; not network, optical or card-reader drives).
+// The list of volumes is refreshed every 10 min with one CIM call, the fill level every minute with a cheap statfs per volume.
+let driveList = null, driveListAt = 0;
+function listDrives() {
+  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,VolumeName | ConvertTo-Json -Compress";
+  return new Promise(res => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000, encoding: 'utf8' }, (e, out) => {
+    try { const j = JSON.parse(out); res((Array.isArray(j) ? j : [j]).filter(x => x && /^[A-Za-z]:$/.test(x.DeviceID)).map(x => ({ id: x.DeviceID.toUpperCase(), label: String(x.VolumeName || '').slice(0, 30) }))); } catch { res([]); }
+  }));
+}
 async function diskTick() {
-  try { const s = await fs.promises.statfs((process.env.SystemDrive || 'C:') + '\\'); stats.disk = (1 - s.bfree / s.blocks) * 100; } catch {}
+  try {
+    if (!driveList || Date.now() - driveListAt > 600e3) {
+      const l = await listDrives(); driveListAt = Date.now();
+      driveList = l.length ? l : [{ id: (process.env.SystemDrive || 'C:').toUpperCase(), label: '' }];
+    }
+    const out = [];
+    for (const d of driveList) {
+      try { const s = await fs.promises.statfs(d.id + '\\'); if (s.blocks) out.push({ id: d.id, label: d.label, pct: (1 - s.bfree / s.blocks) * 100, freeGB: s.bfree * s.bsize / 2 ** 30, totalGB: s.blocks * s.bsize / 2 ** 30 }); } catch { driveListAt = 0; }   // a disk disappeared: re-read the list next time
+    }
+    if (out.length) {
+      stats.disks = out;
+      const w = out.reduce((m, d) => d.pct > m.pct ? d : m, out[0]);
+      stats.disk = w.pct; stats.diskName = out.length > 1 ? w.id : '';
+    }
+  } catch {}
   booted('disk');
   setTimeout(diskTick, 60000);
 }

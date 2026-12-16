@@ -141,7 +141,7 @@ const fmtB = v => v > 1048576 ? (v / 1048576).toFixed(1) + ' МБ/с' : v > 1024
 const fmtMem = m => m >= 1024 ? (m / 1024).toFixed(1) + ' ГБ' : m + ' МБ';
 const fmtAge = m => m >= 1440 ? Math.floor(m / 1440) + 'д' : m >= 60 ? Math.floor(m / 60) + 'ч' : m + 'м';
 const col = (v, c) => v >= c.crit ? 'var(--crit)' : v >= c.warn ? 'var(--warn)' : 'var(--ok)';
-const metric = (n, v, c) => v == null ? '' : `<div class="row"><b>${n}</b><div class="bar"><span style="width:${Math.min(100, v)}%;background:${col(v, c)}"></span></div><i>${v.toFixed(0)}%</i></div>`;
+const metric = (n, v, c, tip) => v == null ? '' : `<div class="row"${tip ? ` title="${esc(tip)}"` : ''}><b>${n}</b><div class="bar"><span style="width:${Math.min(100, v)}%;background:${col(v, c)}"></span></div><i>${v.toFixed(0)}%</i></div>`;
 // Speed indicator: network or disk x 4 styles (dial / two dials / graph / bars) x 3 channels (both / in / out).
 // For the disk "rx" is reading and "tx" is writing. Log scale; dials and bars follow the average of the last ~4.5 s.
 const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
@@ -313,6 +313,12 @@ function portsBlock(list, favs) {   // listening TCP ports: pinned ones first, t
   const rest = (portsAll ? list : list.filter(p => p.dev)).filter(p => !fav.has(p.port));
   const shown = list.filter(p => fav.has(p.port) || portsAll || p.dev).length;
   return `<h4>Занятые порты (${shown}${portsAll ? '' : ' из ' + list.length})</h4><div class="grp">${pinned.join('')}${rest.map(row).join('') || (pinned.length ? '' : '<div class="empty">Портов инструментов разработки не занято</div>')}${portMsg ? `<div class="empty">${esc(portMsg)}</div>` : ''}<div class="ss"><button class="gh" data-portsall="1">${portsAll ? 'Только разработка' : 'Показать все'}</button></div></div>`;
+}
+// Fill level of every fixed disk; the tray alarm follows the fullest one.
+function disksBlock(s) {
+  const ds = s.disks || []; if (ds.length < 2) return '';
+  const row = x => `<div class="ss"><span class="nm" title="${esc(x.label)}">${esc(x.id)}${x.label ? `<small style="color:var(--mut);margin-left:4px">${esc(x.label)}</small>` : ''}</span><div class="bar" style="flex:1;margin:0 8px"><span style="width:${Math.min(100, x.pct)}%;background:${col(x.pct, { warn: 85, crit: 95 })}"></span></div><span class="v" title="Свободно / всего">${x.pct.toFixed(0)}% · ${x.freeGB.toFixed(0)} / ${x.totalGB.toFixed(0)} ГБ</span></div>`;
+  return `<h4>Диски (заполнение)</h4><div class="grp">${ds.map(row).join('')}</div>`;
 }
 // Which processes load the disk right now (panel only). Windows counts all I/O of a process, hence the note.
 function procIoBlock(pi) {
@@ -625,7 +631,7 @@ function render(d) {
   lastD = d;
   if (view === 'panel' && document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;   // don't wipe a key being typed
   const { stats: s, level, worst, analysis: a, cfg, usage: us } = d, c = cfg;
-  const m = metric('CPU', s.cpu, c) + metric('RAM', s.ram, c) + metric('GPU', s.gpu, c) + metric('Диск', s.disk, { warn: 85, crit: 95 });
+  const m = metric('CPU', s.cpu, c) + metric('RAM', s.ram, c) + metric('GPU', s.gpu, c) + metric('Диск', s.disk, { warn: 85, crit: 95 }, (s.disks || []).length > 1 ? 'Самый заполненный: ' + s.diskName + '\n' + s.disks.map(x => `${x.id} ${x.pct.toFixed(0)}%`).join('  ') : '');
   if (view === 'widget') {
     bootState = d.boot || bootState;
     if (bootPct < 2 && Date.now() - bootFrom < 800 && BOOT.every(([k]) => bootState[k])) { const el = $('#boot'); if (el) el.remove(); }   // re-created widget: everything is already known
@@ -665,7 +671,7 @@ function render(d) {
   <div class="scroll">${focusBlock(d.focus, open)}${!a ? '<div class="empty">Сканирую процессы…</div>' : `
     ${sus.length ? `<h4>Подозрительные (${sus.length})</h4><div class="grp sus">${sus.map(proc).join('')}</div>` : ''}
     ${histBlock(c.history, open.has('hist'))}
-    ${procIoBlock(d.procio)}
+    ${disksBlock(s)}${procIoBlock(d.procio)}
     ${portsBlock(a.ports, c.favPorts)}
     ${a.llm &&(a.llm.tools.length || a.llm.local.length) ? `<h4>LLM: инструменты и модели</h4><div class="grp">
       ${a.llm.local.map(m => `<div class="ss"><span class="on"></span><span class="nm" title="${esc(m.model)}">${esc(m.runtime === 'ollama' ? 'Ollama' : 'LM Studio')} · ${esc(m.model)}</span><span class="v">${m.sizeMB ? fmtMem(m.sizeMB) + (m.vramMB ? ' (GPU ' + fmtMem(m.vramMB) + ')' : '') : 'загружена'}${m.expiresInMin != null ? ' · ещё ' + m.expiresInMin + 'м' : ''}</span>${m.runtime === 'ollama' ? `<button data-unload="${esc(m.model)}" data-rt="ollama">Выгрузить</button>` : ''}</div>`).join('')}
