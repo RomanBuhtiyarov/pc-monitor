@@ -631,7 +631,9 @@ function render(d) {
   lastD = d;
   if (view === 'panel' && document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;   // don't wipe a key being typed
   const { stats: s, level, worst, analysis: a, cfg, usage: us } = d, c = cfg;
-  const m = metric('CPU', s.cpu, c) + metric('RAM', s.ram, c) + metric('GPU', s.gpu, c) + metric('Диск', s.disk, { warn: 85, crit: 95 }, (s.disks || []).length > 1 ? 'Самый заполненный: ' + s.diskName + '\n' + s.disks.map(x => `${x.id} ${x.pct.toFixed(0)}%`).join('  ') : '');
+  const m = metric('CPU', s.cpu, c) + metric('RAM', s.ram, c) + metric('GPU', s.gpu, c) + ((s.disks || []).length > 1
+    ? s.disks.slice(0, 6).map(x => metric(esc(x.id), x.pct, { warn: 85, crit: 95 }, `Диск ${x.id}${x.label ? ' «' + x.label + '»' : ''}: занято ${x.pct.toFixed(0)}%, свободно ${x.freeGB.toFixed(0)} из ${x.totalGB.toFixed(0)} ГБ`)).join('')
+    : metric('Диск', s.disk, { warn: 85, crit: 95 }));
   if (view === 'widget') {
     bootState = d.boot || bootState;
     if (bootPct < 2 && Date.now() - bootFrom < 800 && BOOT.every(([k]) => bootState[k])) { const el = $('#boot'); if (el) el.remove(); }   // re-created widget: everything is already known
