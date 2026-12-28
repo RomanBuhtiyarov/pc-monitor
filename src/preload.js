@@ -25,4 +25,5 @@ contextBridge.exposeInMainWorld('api', {
   closePanel: () => ipcRenderer.send('close-panel'),
   drag: (phase, x, y) => ipcRenderer.send('widget-drag', { phase, x, y }),
   widgetMenu: () => ipcRenderer.send('widget-menu'),
+  guard: (op, p) => ipcRenderer.invoke('guard', { op, ...p }),
 });

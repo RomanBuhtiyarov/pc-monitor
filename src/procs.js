@@ -3,6 +3,7 @@ const { execFile } = require('child_process');
 const os = require('os'), fs = require('fs'), path = require('path');
 const llm = require('./llm');
 const ports = require('./ports');
+const claudesrv = require('./claudesrv');
 
 const BROWSER = /^(chrome|msedge|firefox|brave|opera|vivaldi)\.exe$/i;
 const IDE = /^(code|cursor|windsurf|idea64|pycharm64|webstorm64|rider64|devenv|studio64|zed)\.exe$/i;
@@ -121,7 +122,7 @@ function portList(found, list, procs, roots, sessions, now = Date.now()) {
     const cat = p ? category(p.name, p.cmd) : 'other', k = known.get(f.pid);
     const proj = k ? k.project : p && p.cmd ? (projectOf(p.cmd, roots, sessions) || {}).name : null;
     const lock = !p || f.pid <= 4 || PROTECTED.test(name) ? 'системный' : self.has(f.pid) ? 'PC Monitor' : ports.DOCKER.test(name) ? 'Docker / WSL' : null;
-    return { port: f.port, pid: f.pid, name, public: f.public, project: proj || null, memMB: p ? Math.round(p.memRss / 1024) : null, ageMin: p && p.started ? Math.round((now - p.started) / 60000) : null, dev: cat === 'dev' || cat === 'llm' || ports.POPULAR.has(f.port), lock };
+    return { port: f.port, pid: f.pid, name, public: f.public, project: proj || null, memMB: p ? Math.round(p.memRss / 1024) : null, ageMin: p && p.started ? Math.round((now - p.started) / 60000) : null, started: p && p.started || null, conns: f.conns || 0, dev: cat === 'dev' || cat === 'llm' || ports.POPULAR.has(f.port), lock };
   });
 }
 
@@ -206,12 +207,22 @@ async function scan(cfg) {
   }
   const gl = [...groups.values()].sort((a, b) => b.memMB - a.memMB);
   gl.forEach(g => { g.procs.sort((a, b) => b.memMB - a.memMB); g.cpu = +g.cpu.toFixed(1); });
+  const portRows = claudesrv.annotate(portList(found, list, procs, roots, sessions), list, claudesrv.readNotes(list));
+  for (const r of portRows) { const o = r.forgotten && !r.lock && byPid.get(r.pid); if (o && !o.flags.includes(r.forgotten)) o.flags.push(r.forgotten); }
   const suspects = procs.filter(p => p.flags.length).sort((a, b) => b.memMB - a.memMB);
-  ctx = { all: new Map(list.map(p => [p.pid, p])), known: new Map(procs.map(p => [p.pid, p])), roots, sessions };
+  ctx = { all: new Map(list.map(p => [p.pid, p])), known: new Map(procs.map(p => [p.pid, p])), roots, sessions, nr, self: ownTree(list) };
   const top = procs.slice().sort((a, b) => b.memMB - a.memMB)[0] || null;
-  return { groups: gl, suspects, sessions, llm: { tools, local }, browsers: Object.values(browsers), ports: portList(found, list, procs, roots, sessions), top, hog, at: Date.now() };
+  return { groups: gl, suspects, sessions, llm: { tools, local }, browsers: Object.values(browsers), ports: portRows, top, hog, at: Date.now() };
 }
 
 // every process of the last scan, for the check whether the disk counters know all of them
 const snapshot = () => ctx ? [...ctx.all.values()].map(p => ({ pid: p.pid, name: p.name, parentPid: p.parentPid })) : [];
-module.exports = { scan, portList, lookup, snapshot, PROTECTED };
+// the whole last scan for the guardian: every process, the "Not Responding" pids and what it must never touch
+// (system, our own tree incl. the PowerShell scan, background services that legitimately burn CPU)
+function raw() {
+  if (!ctx) return null;
+  const self = ctx.self;
+  return { list: [...ctx.all.values()], nr: ctx.nr, skip: p => p.pid <= 4 || self.has(p.pid) || PROTECTED.test(p.name) || HOG_IGNORE.test(p.name) };
+}
+const cmdOf = pid => { const p = ctx && ctx.all.get(pid); return p ? p.cmd : ''; };
+module.exports = { scan, portList, lookup, snapshot, raw, cmdOf, PROTECTED };

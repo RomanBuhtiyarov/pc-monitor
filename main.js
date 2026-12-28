@@ -1,8 +1,8 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, dialog, Notification, shell, powerMonitor, clipboard } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, dialog, Notification, shell, powerMonitor, clipboard, safeStorage } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const { execFile } = require('child_process');
 const si = require('systeminformation');
-const { scan, lookup, snapshot, PROTECTED } = require('./src/procs');
+const { scan, lookup, snapshot, raw, cmdOf, PROTECTED } = require('./src/procs');
 const usage = require('./src/usage');
 const providers = require('./src/providers');
 const speedtest = require('./src/speedtest');
@@ -14,13 +14,15 @@ const update = require('./src/update');
 const history = require('./src/history');
 const sustained = require('./src/sustained');
 const portwatch = require('./src/portwatch');
+const guardian = require('./src/guardian');
+const agent = require('./src/agent');
 
 app.disableHardwareAcceleration();           // fewer GPU-process resources
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=64');
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('local.pcmonitor');
 
-const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], history: true, sustainMin: 5, sustainLast: 5, portAlerts: true, updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
+const DEFAULTS = { warn: 70, crit: 90, diskWarn: 85, diskCrit: 95, widget: true, widgetPos: null, projectRoots: ['D:\\project_hub'], notify: true, scanSec: 60, speedSrc: 'net', favPorts: [], history: true, sustainMin: 5, sustainLast: 5, portAlerts: true, updateCheck: true, updateAt: 0, updateInfo: null, updateSeen: '', hogCpu: 30, hogMinSec: 60, guardModel: agent.MODEL, focus: { ...focus.OPT_DEFAULTS }, budgets: { claude5h: 0, claudeDay: 0, claudeWeek: 0, anthropicMonth: 0, openaiMonth: 0 } };
 let cfgFile, cfg = { ...DEFAULTS };
 const saveCfg = () => { try { fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2)); } catch {} };
 
@@ -127,7 +129,30 @@ async function updateTick(force) {
   }
   broadcast();
 }
-const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, procio: visible(panel) ? { status: diskproc.state.status, rows: diskproc.top(diskproc.state.rows, lookup) } : null, update: (updateNow() || {}).version || null, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc(), favPorts: ports.cleanFavs(cfg.favPorts), history: cfg.history !== false, updateCheck: cfg.updateCheck !== false } }); };
+// ---------- guardian: active control of hung and greedy processes ----------
+let guard = null;
+const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL;
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// polite = WM_CLOSE to the windows (the app may ask to save), force = /F; /T takes the children along
+const taskkill = (pid, force) => new Promise(res => execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true, timeout: 15000 }, e => { setTimeout(scanTick, 800); res(!e); }));
+function guardNotify(title, body) {
+  if (!cfg.notify) return;
+  const n = new Notification({ title, body }); n.on('click', () => { if (!panel || panel.isDestroyed()) togglePanel(); }); n.show();
+}
+function initGuard() {
+  agent.init(app.getPath('userData'), safeStorage);
+  guard = guardian.create({
+    file: path.join(app.getPath('userData'), 'guardian.json'),
+    actions: { getPriority: pid => os.getPriority(pid), setPriority: (pid, p) => os.setPriority(pid, p), close: taskkill, alive, LOW },
+    review: p => agent.review(p, { info: pid => guard.info(pid), cmd: cmdOf, top: n => guard.top(n), load: () => guard.pressure(cfg.warn, cfg.crit) }, cfg.guardModel || agent.MODEL),
+    notify: guardNotify,
+  });
+}
+async function guardTick() {
+  const r = raw(); if (!guard || !r) return;
+  try { await guard.evaluate({ ...r, totalMemMB: os.totalmem() / 2 ** 20, warn: cfg.warn, crit: cfg.crit }); } catch (e) { console.error(e); }
+}
+const broadcast = () => { for (const w of [widget, panel]) if (visible(w)) w.webContents.send('stats', { boot, stats, level, worst, analysis, seq: statsSeq, io: disk.state, procio: visible(panel) ? { status: diskproc.state.status, rows: diskproc.top(diskproc.state.rows, lookup) } : null, update: (updateNow() || {}).version || null, speedtest: speed, version: app.getVersion(), usage: usage.summary(), spend: providers.summary(), keys: providers.status(), focus: focus.summary(cfg), guard: guard ? guard.summary() : null, agent: agent.status(), cfg: { warn: cfg.warn, crit: cfg.crit, budgets: cfg.budgets, scanSec: scanSec(), scanSteps: SCAN_STEPS, speedSrc: speedSrc(), favPorts: ports.cleanFavs(cfg.favPorts), history: cfg.history !== false, updateCheck: cfg.updateCheck !== false } }); };
 
 // CPU, RAM, network and disk must not go through PowerShell: on a busy PC those queries can hang for tens of seconds
 // and freeze the whole loop (empty CPU graph, 0 B/s). RAM and disk come from Node, network totals from netstat.
@@ -144,6 +169,7 @@ async function fastTick() {
     if (n) { if (netPrev) { const sec = (n.t - netPrev.t) / 1000; stats.rx = rate(n.rx, netPrev.rx, sec); stats.tx = rate(n.tx, netPrev.tx, sec); } netPrev = n; }
     syncDisk();
     for (const e of longLoad.feed({ cpu: stats.cpu, ram: stats.ram }, Date.now(), { warn: cfg.warn, minutes: sustainOn() ? cfg.sustainMin : 0 })) notifySustained(e);
+    if (guard) guard.feedLoad({ cpu: stats.cpu, ram: stats.ram }, Date.now());
     history.record({ cpu: stats.cpu, ram: stats.ram, rx: stats.rx, tx: stats.tx, disk: stats.disk, gpu: stats.gpu, top: heavyName() }); history.flush();   // one more sample into the minute average; written to disk every 5 min
     statsSeq++; if (statsSeq >= 2) boot.metrics = true;   // two samples: network speed and the CPU graph need both
     prevLevel = level; evaluate(); updateTray(); maybeNotify(); focusRemind(); taskRemind(); broadcast();
@@ -205,11 +231,12 @@ function gpuTick() {
 }
 async function scanTick() {
   if (scanning) return; scanning = true;
-  try { analysis = await scan(cfg); lastScan = Date.now(); diskproc.note(snapshot(), process.pid); broadcast(); } catch (e) { console.error(e); }
+  try { analysis = await scan(cfg); lastScan = Date.now(); diskproc.note(snapshot(), process.pid); await guardTick(); broadcast(); } catch (e) { console.error(e); }
   scanning = false; booted('procs');
 }
-function scanLoop() { // 6s while panel is open, otherwise at the CPU scanner interval chosen in the widget
-  if (Date.now() - lastScan > (visible(panel) ? 6000 : scanSec() * 1000)) scanTick();
+function scanLoop() { // 6s while panel is open; 30 s while the guardian watches something (hung window, overload); otherwise the chosen interval
+  const every = visible(panel) ? 6000 : (guard && guard.wantsFastScan(cfg.warn) ? Math.min(scanSec(), 30) : scanSec()) * 1000;
+  if (Date.now() - lastScan > every) scanTick();
   setTimeout(scanLoop, 3000);
 }
 
@@ -227,8 +254,8 @@ function createWidget() {
 }
 function togglePanel() {
   if (panel && !panel.isDestroyed()) { panel.close(); return; }
-  const W = 410, H = 600, b = tray.getBounds(), wa = screen.getDisplayNearestPoint({ x: b.x, y: b.y }).workArea;
-  const h = Math.min(H, wa.height - 16);
+  const W = 410, b = tray.getBounds(), wa = screen.getDisplayNearestPoint({ x: b.x, y: b.y }).workArea;
+  const h = wa.height - 16;   // full screen height: fewer rows to scroll through
   const x = Math.max(wa.x + 4, Math.min(b.x + b.width / 2 - W / 2, wa.x + wa.width - W - 4)), y = wa.y + wa.height - h - 8;
   panel = new BrowserWindow({ width: W, height: h, x: Math.round(x), y: Math.round(y), frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, show: false, webPreferences: webPrefs });
   panel.loadFile(path.join(__dirname, 'src', 'index.html'), { query: { view: 'panel' } });
@@ -271,6 +298,7 @@ function buildMenu() {
     { label: 'Показать виджет', click: () => setWidget(true) },
     { label: 'Скрыть виджет', click: () => setWidget(false) },
     { label: 'Уведомления о перегрузке', type: 'checkbox', checked: cfg.notify, click: i => { cfg.notify = i.checked; saveCfg(); } },
+    { label: 'Страж процессов', submenu: [['advise', 'Только советы'], ['balanced', 'Баланс (рекомендуется)'], ['autopilot', 'Автопилот']].map(([m, label]) => ({ label, type: 'radio', checked: !!guard && guard.summary().mode === m, click: () => { guard.setMode(m); broadcast(); } })) },
     ...focusMenu(),
     { label: 'Блок «Фокус»', type: 'checkbox', checked: focus.opts(cfg).enabled, click: i => setFocusOpt('enabled', i.checked) },
     { label: 'Автозапуск с Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: i => app.setLoginItemSettings({ openAtLogin: i.checked }) },
@@ -298,8 +326,15 @@ ipcMain.handle('kill', async (_e, { pid, name, memMB, project, cpu, port }) => {
   killing = false;
   if (r.response !== 0) return { ok: false, msg: 'Отменено' };
   if (port != null && !(await ports.listening()).some(x => x.port === port && x.pid === pid)) { scanTick(); return { ok: false, msg: 'Порт уже освобождён или занят другим процессом' }; }
+  if (port != null && !(await sameStart(pid, (analysis.ports || []).find(x => x.port === port && x.pid === pid)))) { scanTick(); return { ok: false, msg: 'PID уже занят другим процессом' }; }
   return new Promise(res => execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, e => { setTimeout(scanTick, 800); res({ ok: !e, msg: e ? 'Не удалось завершить' : 'Завершён' }); }));
 });
+// Is the PID still the process the last scan saw? Compares start times; an unreadable start time does not block.
+function sameStart(pid, row) {
+  if (!row || !row.started) return Promise.resolve(true);
+  const ps = `[DateTimeOffset]::new((Get-Process -Id ${Number(pid)}).StartTime).ToUnixTimeMilliseconds()`;
+  return new Promise(res => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 8000 }, (e, out) => { const t = Number(String(out).trim()); res(!(t > 0) || Math.abs(t - row.started) <= 3000); }));
+}
 let dragOff = null;
 ipcMain.on('widget-drag', (_e, { phase, x, y }) => {
   if (!widget || widget.isDestroyed()) return;
@@ -346,7 +381,7 @@ ipcMain.on('widget-size', (_e, h) => {
   if (!widget || widget.isDestroyed() || !Number.isFinite(h)) return;
   const b = widget.getBounds(), wa = screen.getDisplayMatching(b).workArea;
   h = Math.max(150, Math.min(wa.height - 16, Math.round(h)));   // as tall as the content needs, up to the screen (was a fixed 420 cap that clipped the bottom)
-  if (b.height === h) return;
+  if (b.height === h || (h < b.height && b.height - h < 40)) return;   // a row that comes and goes must not make the window jump
   const y = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - h));   // keep the grown window on screen
   widget.setBounds({ x: b.x, y, width: b.width, height: h });
   if (dragOff) dragOff.h = h;
@@ -417,6 +452,35 @@ ipcMain.handle('phrase-copy', (_e, withTranslation) => {
   clipboard.writeText(withTranslation === true ? ph.de + '\n' + ph.ru : ph.de); return { ok: true };
 });
 ipcMain.handle('tasks-copy', () => { clipboard.writeText(focus.taskReport()); return { ok: true }; });
+// guardian: every action is checked against the guardian's own last scan; closing a live process asks first, like 'kill'
+ipcMain.handle('guard', async (_e, p = {}) => {
+  if (!guard) return { ok: false, msg: 'Страж ещё запускается' };
+  let r;
+  switch (p.op) {
+    case 'apply':
+      r = await guard.apply(String(p.id), async x => {
+        killing = true;
+        const a = await dialog.showMessageBox({ type: 'warning', buttons: ['Закрыть', 'Отмена'], defaultId: 1, cancelId: 1, title: 'Закрыть процесс?', message: `${x.name} (PID ${x.pid})`,
+          detail: `${x.reasons.join('\n')}\n\nСначала программе предложат закрыться самой (может спросить о сохранении), через 5 с — принудительно вместе с дочерними процессами.` });
+        killing = false; return a.response === 0;
+      });
+      break;
+    case 'dismiss': r = guard.dismiss(String(p.id), !!p.never); break;
+    case 'restore': r = guard.restore(+p.pid); break;
+    case 'mode': r = guard.setMode(String(p.mode)); break;
+    case 'rule': r = guard.setRule(String(p.name || ''), p.list || null); break;
+    case 'ask': {
+      if (!agent.status().configured) return { ok: false, msg: 'Добавьте ключ Claude в блоке «Страж»' };
+      const x = guard.get(String(p.id)); if (!x) return { ok: false, msg: 'Не найдено' };
+      broadcast(); await guard.review(x); r = { ok: true, msg: x.verdict || 'Готово' }; break;
+    }
+    case 'key-set': r = agent.setKey(p.key); if (r.ok) { broadcast(); const v = await agent.verify(cfg.guardModel || agent.MODEL); r = { ok: v.ok, msg: v.ok ? 'Ключ сохранён и работает ✓' : 'Ключ сохранён, но ' + v.msg.charAt(0).toLowerCase() + v.msg.slice(1) }; } break;
+    case 'key-test': r = await agent.verify(cfg.guardModel || agent.MODEL); break;
+    case 'key-clear': r = agent.clearKey(); break;
+    default: return { ok: false, msg: 'Неизвестная команда' };
+  }
+  broadcast(); return r;
+});
 ipcMain.on('open-panel', togglePanel);
 ipcMain.on('close-panel', () => panel && !panel.isDestroyed() && panel.close());
 ipcMain.on('widget-menu', () => Menu.buildFromTemplate([
@@ -426,6 +490,8 @@ ipcMain.on('widget-menu', () => Menu.buildFromTemplate([
 app.whenReady().then(() => {
   cfgFile = path.join(app.getPath('userData'), 'settings.json');
   try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')) }; } catch { saveCfg(); }
+  initGuard();
+  setTimeout(() => { if (agent.status().configured) agent.verify(cfg.guardModel || agent.MODEL).then(broadcast).catch(() => {}); }, 15000);   // is the saved key still valid?
   tray = new Tray(makeIcon(0, 0)); tray.setToolTip('PC Monitor');
   tray.on('click', togglePanel); tray.on('double-click', () => setWidget(true)); tray.on('right-click', () => tray.popUpContextMenu(buildMenu()));
   if (cfg.widget) createWidget();

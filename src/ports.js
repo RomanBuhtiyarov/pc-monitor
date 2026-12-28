@@ -16,6 +16,13 @@ function parse(out) {
     const e = map.get(key);
     if (e) e.public = e.public || open; else map.set(key, { port, pid, public: open });
   }
+  // open connections of a listener: rows of the same pid and local port that do have a foreign address
+  for (const line of String(out).split(/\r?\n/)) {
+    const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+(\S+)\s+\S+\s+(\d+)\s*$/);
+    if (!m || m[2] === '0.0.0.0:0' || m[2] === '[::]:0') continue;
+    const e = map.get(+m[1] + ':' + +m[3]);
+    if (e) e.conns = (e.conns || 0) + 1;
+  }
   return [...map.values()].sort((a, b) => a.port - b.port || a.pid - b.pid);
 }
 

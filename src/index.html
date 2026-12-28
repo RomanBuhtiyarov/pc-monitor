@@ -85,6 +85,18 @@ button:hover{background:rgba(239,68,68,.35)}
 .ss{display:flex;gap:8px;align-items:center;padding:2px 0}.ss .nm{flex:1}.ss .v{color:var(--mut)}
 span.on{width:7px;height:7px;border-radius:50%;background:var(--ok)}span.off{width:7px;height:7px;border-radius:50%;background:#555}
 .empty{color:var(--mut);padding:4px 0}
+.gs{border-top:1px solid var(--line);padding-top:4px;font-size:11px;line-height:1.35;cursor:pointer;display:flex;flex-direction:column;gap:1px;min-height:50px;flex:none}.gs .l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gs:hover{background:rgba(255,255,255,.04);border-radius:6px}
+.gs .h{display:flex;gap:4px;align-items:center;color:var(--mut);white-space:nowrap;min-width:0}.gs .h b{color:var(--fg);font-weight:600}.gs .h small{margin-left:auto;font-size:10px;flex:none}
+.gs .l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gs .ok{color:var(--ok)}.gs .w{color:var(--warn)}.gs .c{color:#ff8a8a}.gs .a{color:var(--acc)}
+.gs .pulse{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none;animation:gsp 2s ease-in-out infinite}@keyframes gsp{50%{opacity:.25}}
+.gd .gm{display:flex;gap:2px;margin:2px 0 4px}.gd .gm button{flex:1;background:rgba(255,255,255,.07);color:var(--mut);padding:2px 4px}.gd .gm button.on{background:rgba(106,163,255,.3);color:var(--fg)}
+.gd .hint{color:var(--mut);font-size:10.5px;line-height:1.3}
+.gp{border-top:1px solid var(--line);padding:5px 0 4px}.gp:first-of-type{border-top:0}
+.gp .t{display:flex;gap:6px;align-items:center}.gp .t .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gp .sc{width:34px;height:4px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden;flex:none}.gp .sc span{display:block;height:100%}
+.gp ul{list-style:none;padding:0;margin:2px 0;color:var(--mut);font-size:10.5px}.gp .vd{color:var(--acc);font-size:10.5px}
+.gp .b{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px}.gp .b button{font-size:10px;padding:1px 6px}.gp .b button.n{background:rgba(255,255,255,.08);color:var(--fg)}.gp .b button.n:hover{background:rgba(255,255,255,.18)}
+.gp .b button.lw{background:rgba(106,163,255,.22);color:#b9d1ff}
 .pn{display:inline-block;min-width:36px;font-variant-numeric:tabular-nums}
 .chip.pj{max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .net-pub{color:#ffd27a;white-space:nowrap}
@@ -307,7 +319,7 @@ function portsBlock(list, favs) {   // listening TCP ports: pinned ones first, t
   list = list || []; favs = favs || [];
   const fav = new Set(favs);
   const star = p => `<button class="ic${fav.has(p) ? ' on' : ''}" data-fav="${p}" data-on="${fav.has(p) ? '' : '1'}" title="${fav.has(p) ? 'Открепить порт' : 'Закрепить порт: всегда показывать сверху'}">${fav.has(p) ? '★' : '☆'}</button>`;
-  const row = p => `<div class="p"><span class="nm" title="${esc(p.name)} · PID ${p.pid}"><b class="pn">${p.port}</b> ${esc(p.name)}<small>${p.pid}${p.ageMin != null ? ' · ' + fmtAge(p.ageMin) : ''}${p.memMB != null ? ' · ' + fmtMem(p.memMB) : ''}</small></span>${p.project ? `<span class="chip pj" title="${esc(p.project)}">${esc(p.project)}</span>` : ''}<span class="${p.public ? 'net-pub' : 'v'}" title="${p.public ? 'Принимает подключения не только с этого компьютера (доступ может ограничивать брандмауэр)' : 'Принимает подключения только с этого компьютера'}">${p.public ? 'из сети' : 'этот ПК'}</span>${star(p.port)}<button class="ic" data-open="${p.port}" title="Открыть http://localhost:${p.port} в браузере (программа не проверяет, что на порту веб-сервер)">↗</button><button class="ic" data-copy="${p.port}" title="Копировать http://localhost:${p.port}">⧉</button>${p.lock ? `<span class="v" title="Из программы не завершается: ${esc(p.lock)}">🔒</span>` : `<button data-pid="${p.pid}" data-port="${p.port}" data-name="${esc(p.name)}" data-mem="${p.memMB}" data-proj="${esc(p.project || '')}" title="Завершить процесс на порту ${p.port}">✕</button>`}</div>`;
+  const row = p => `<div class="p"><span class="nm" title="${esc(p.name)} · PID ${p.pid}"><b class="pn">${p.port}</b> ${esc(p.name)}<small>${p.pid}${p.ageMin != null ? ' · ' + fmtAge(p.ageMin) : ''}${p.memMB != null ? ' · ' + fmtMem(p.memMB) : ''}</small></span>${p.forgotten ? `<span class="chip" style="color:var(--warn)" title="${esc(p.forgotten)}: проверьте, нужен ли он ещё">${p.forgotten.startsWith('возможно') ? 'забыт?' : 'забыт'}</span>` : ''}${p.claude ? `<span class="chip pj" title="${esc('Сессия Claude: ' + p.claude.session + (p.claude.purpose ? ' — ' + p.claude.purpose : '') + (p.claude.project ? ' (' + p.claude.project + ')' : ''))}">${esc((p.claude.purpose || p.claude.session || 'Claude').slice(0, 24))}</span>` : ''}${p.project ? `<span class="chip pj" title="${esc(p.project)}">${esc(p.project)}</span>` : ''}<span class="${p.public ? 'net-pub' : 'v'}" title="${p.public ? 'Принимает подключения не только с этого компьютера (доступ может ограничивать брандмауэр)' : 'Принимает подключения только с этого компьютера'}">${p.public ? 'из сети' : 'этот ПК'}</span>${star(p.port)}<button class="ic" data-open="${p.port}" title="Открыть http://localhost:${p.port} в браузере (программа не проверяет, что на порту веб-сервер)">↗</button><button class="ic" data-copy="${p.port}" title="Копировать http://localhost:${p.port}">⧉</button>${p.lock ? `<span class="v" title="Из программы не завершается: ${esc(p.lock)}">🔒</span>` : `<button data-pid="${p.pid}" data-port="${p.port}" data-name="${esc(p.name)}" data-mem="${p.memMB}" data-proj="${esc(p.project || '')}" title="Завершить процесс на порту ${p.port}">✕</button>`}</div>`;
   const free = p => `<div class="p free"><span class="nm"><b class="pn">${p}</b> <small>свободен</small></span>${star(p)}</div>`;
   const pinned = [...favs].sort((a, b) => a - b).flatMap(fp => { const r = list.filter(p => p.port === fp); return r.length ? r.map(row) : [free(fp)]; });
   const rest = (portsAll ? list : list.filter(p => p.dev)).filter(p => !fav.has(p.port));
@@ -625,8 +637,94 @@ function focusSettings(f, open) {   // sits at the very bottom of the panel list
     ${chk('enabled', 'Показывать блок «Фокус»')}${chk('phrase', 'Мотиватор дня')}${chk('frogs', 'Съесть лягушку')}${chk('tasks', 'Трекер задач')}${chk('lang', 'Изучаем язык')}${chk('habits', 'Привычки')}${chk('goals', 'Цели дня')}${chk('notify', 'Напоминание (уведомление Windows)')}
     ${seg('frogsMax', [1, 2, 3, 4, 5], ['Лягушек в день'])}${seg('newPerDay', [1, 3, 5, 10, 15, 20], ['Новых слов в день'])}${seg('remindHour', [10, 12, 14, 16, 18], ['Напоминать с, ч'])}${seg('endHour', [16, 17, 18, 19, 20, 21], ['Итог дня с, ч'])}${seg('taskIdleMin', [0, 5, 10, 15, 30], ['Стоп таймера без ввода, мин (0 — выкл)'])}</details>`;
 }
+// ---- Guardian block (panel): proposals, mode, lowered priorities, Claude key ----
+let guardMsg = '', guardMsgT = 0;
+const G_KIND = { hung: 'Завис', cpu_hog: 'Ест CPU', mem_hog: 'Ест память', leak: 'Утечка памяти', dup: 'Много копий' };
+const G_ACT = { lower: 'Понизить приоритет', close: 'Закрыть' };
+const G_MODES = [['advise', 'Советы', 'Ничего не делает сам — только предлагает.'], ['balanced', 'Баланс', 'Сам понижает приоритет «пожирателям» CPU и закрывает зависшие окна. Работающие процессы закрывает только с вашего согласия.'], ['autopilot', 'Автопилот', 'Плюс закрывает проблемные процессы сам: из списка «можно закрывать» — сразу, остальные — после проверки Claude.']];
+const G_DONE = { auto: 'сделано автоматически', applied: 'применено', failed: 'не удалось', dismissed: 'скрыто' };
+function guardBlock(g, ag, open) {
+  if (!g) return '';
+  const act = g.proposals.filter(x => x.status === 'open' || x.status === 'review'), past = g.proposals.filter(x => G_DONE[x.status]).slice(0, 8);
+  const mode = G_MODES.find(m => m[0] === g.mode) || G_MODES[1];
+  let h = `<h4>Страж${act.length ? ' (' + act.length + ')' : ''}</h4><div class="grp gd"><div class="gm">${G_MODES.map(([k, l, t]) => `<button class="${k === g.mode ? 'on' : ''}" data-gmode="${k}" title="${esc(t)}">${l}</button>`).join('')}</div>
+    <div class="hint">${esc(mode[2])} Следит за ${g.tracked} процессами${g.reviewing ? ' · Claude оценивает процесс…' : ''}.</div>`;
+  if (guardMsg) h += `<div class="hint" style="color:var(--fg)">${esc(guardMsg)}</div>`;
+  h += act.length ? act.map(x => {
+    const col = x.score >= 0.8 ? 'var(--crit)' : x.score >= 0.6 ? 'var(--warn)' : 'var(--mut)';
+    return `<div class="gp"><div class="t"><span class="chip">${G_KIND[x.kind] || esc(x.kind)}</span><span class="nm" title="${esc(x.name)}">${esc(x.name)}${x.pid ? `<small style="color:var(--mut);font-weight:400;margin-left:4px">${x.pid}</small>` : ''}</span><span class="sc" title="оценка ${x.score}"><span style="width:${Math.round(x.score * 100)}%;background:${col}"></span></span></div>
+      <ul>${x.reasons.map(r => `<li>· ${esc(r)}</li>`).join('')}</ul>${x.verdict ? `<div class="vd">Claude: ${esc(x.verdict)}</div>` : ''}
+      ${x.status === 'review' ? '<div class="hint">Claude решает…</div>' : `<div class="b">${x.action === 'advice' ? '' : `<button class="${x.action === 'lower' ? 'lw' : ''}" data-gapply="${esc(x.id)}">${G_ACT[x.action]}</button>`}${ag && ag.configured && x.pid ? `<button class="n" data-gask="${esc(x.id)}" title="Claude посмотрит процесс и скажет, что с ним делать">Спросить Claude</button>` : ''}<button class="n" data-gdismiss="${esc(x.id)}">Позже</button>${x.pid ? `<button class="n" data-gnever="${esc(x.id)}" title="Страж больше не будет трогать процессы с этим именем">Не трогать</button>${x.action === 'close' ? `<button class="n" data-gtrust="${esc(x.name)}" title="Разрешить стражу закрывать этот процесс самому (в режиме «Автопилот»)">Можно сам</button>` : ''}` : ''}</div>`}</div>`;
+  }).join('') : '<div class="empty">Проблемных процессов нет.</div>';
+  if (g.lowered.length) h += `<div class="hint" style="margin-top:4px">Пониженный приоритет (вернётся сам, когда нагрузка спадёт):</div>` + g.lowered.map(l => `<div class="ss"><span class="nm">${esc(l.name)}<small style="color:var(--mut);margin-left:4px">${l.pid} · ${fmtAge(Math.round((Date.now() - l.at) / 60000))}</small></span><button class="ok" data-grestore="${l.pid}">Вернуть</button></div>`).join('');
+  const log = (g.log || []).slice(0, 10);
+  if (past.length || log.length) h += `<details data-k="glog" ${open.has('glog') ? 'open' : ''}><summary class="hint" style="cursor:pointer">Журнал стража</summary>${log.map(l => `<div class="hint">${new Date(l.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })} · ${esc(l.msg)}</div>`).join('')}</details>`;
+  h += `<details data-k="grules" ${open.has('grules') ? 'open' : ''}><summary class="hint" style="cursor:pointer">Правила и Claude</summary>
+    <div class="hint"><b>Не трогать:</b> ${esc(g.rules.never.join(', ') || '—')}</div><div class="hint"><b>Только предлагать:</b> ${esc(g.rules.important.join(', '))}</div><div class="hint"><b>Можно закрывать самому:</b> ${esc(g.rules.trusted.join(', '))}</div>
+    <div class="ss"><input data-gname autocomplete="off" spellcheck="false" placeholder="имя процесса, напр. vavilon_bot.exe" style="flex:1"><button class="n" data-grule="never" style="background:rgba(255,255,255,.08);color:var(--fg)">Не трогать</button><button class="n" data-grule="important" style="background:rgba(255,255,255,.08);color:var(--fg)">Предлагать</button><button class="n" data-grule="" style="background:rgba(255,255,255,.08);color:var(--fg)" title="Снять правило">×</button></div>
+    ${ag && ag.configured ? `<div class="ss"><span class="nm">Claude · ключ ${esc(ag.hint)} · ${ag.verified === 'ok' ? '<span style="color:var(--ok)">работает ✓</span>' : ag.verified === 'bad' ? '<span style="color:var(--crit)">отклонён ✗</span>' : 'не проверен'} · проверок в этот час осталось ${ag.left}${ag.error && ag.verified !== 'bad' ? ' · ошибка: ' + esc(ag.error) : ''}</span><button class="ok" data-gkeytest="1">Проверить</button><button data-gkeyclear="1">Удалить</button></div>`
+      : `<div class="ss"><input type="password" autocomplete="off" spellcheck="false" data-gkeyin placeholder="API-ключ Claude sk-ant-api…" style="flex:1"><button class="ok" data-gkeysave="1">Сохранить</button></div>`}
+    <div class="hint">Claude нужен для «Спросить Claude» и для автопилота. Это обычный API-ключ (не Admin). Хранится зашифрованным на этом ПК. Claude получает имя процесса, его нагрузку и командную строку, в которой скрыты токены и пароли.</div></details></div>`;
+  return h;
+}
+// one glance in the widget: is the guardian alive (time of the last check), what bothers it, what it has done; click opens the panel
+function guardStrip(g, ag) {
+  if (!g) return '';
+  const ago = g.lastEval ? Math.max(0, Math.round((Date.now() - g.lastEval) / 1000)) : null;
+  const when = ago == null ? '…' : ago < 60 ? `${ago} с` : `${Math.round(ago / 60)} мин`;   // time since the last check: the guardian is alive
+  const act = g.proposals.filter(x => x.status === 'open' || x.status === 'review').sort((a, b) => (b.kind === 'hung') - (a.kind === 'hung') || b.score - a.score);
+  const lines = [];
+  if (act.length) {
+    const x = act[0], cls = x.score >= 0.8 || x.kind === 'hung' ? 'c' : 'w';
+    lines.push(`<div class="l ${cls}">⚠ ${act.length > 1 ? act.length + ' проблемы · ' : ''}${esc(x.name)}: ${esc((G_KIND[x.kind] || x.kind).toLowerCase())}${x.status === 'review' ? ' · Claude решает' : ''}</div>`);
+  }
+  if (g.lowered.length) lines.push(`<div class="l a">↓ приоритет понижен: ${esc(g.lowered[0].name)}${g.lowered.length > 1 ? ' +' + (g.lowered.length - 1) : ''}</div>`);
+  const recent = (g.log || []).find(l => Date.now() - l.at < 15 * 60000);
+  if (recent) lines.push(`<div class="l ok">✓ ${new Date(recent.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })} ${esc(recent.msg)}</div>`);
+  if (!lines.length) lines.push(`<div class="l ok">✓ всё спокойно · следит за ${g.tracked} процессами</div>`);
+  const mode = (G_MODES.find(m => m[0] === g.mode) || G_MODES[1])[1];
+  return `<div class="gs" title="Страж процессов — нажмите, чтобы открыть подробности"><div class="h"><span class="pulse"></span><b>🛡 Страж</b>· ${esc(mode)}${ag && ag.configured ? (ag.verified === 'ok' ? ' · <span class="ok">Claude ✓</span>' : ag.verified === 'bad' ? ' · <span class="c">Claude ✗</span>' : ' · Claude ?') : ''}<small title="Последняя проверка процессов">⟳ ${when}</small></div>${lines.slice(0, 2).join('')}</div>`;
+}
+function guardSay(msg) { guardMsg = msg || ''; clearTimeout(guardMsgT); guardMsgT = setTimeout(() => { guardMsg = ''; if (lastD) render(lastD); }, 8000); if (lastD) render(lastD); }
+async function guardClick(e) {
+  const T = s => e.target.closest(s);
+  let b;
+  if (T('.gs')) { api.openPanel(); return true; }
+  if ((b = T('button[data-gmode]'))) { await api.guard('mode', { mode: b.dataset.gmode }); return true; }
+  if ((b = T('button[data-gapply]'))) { b.disabled = true; const r = await api.guard('apply', { id: b.dataset.gapply }); if (r && r.msg && r.msg !== 'Отменено') guardSay(r.msg); else b.disabled = false; return true; }
+  if ((b = T('button[data-gask]'))) { b.disabled = true; b.textContent = 'Claude думает…'; const r = await api.guard('ask', { id: b.dataset.gask }); if (r && !r.ok) guardSay(r.msg); return true; }
+  if ((b = T('button[data-gdismiss]'))) { await api.guard('dismiss', { id: b.dataset.gdismiss }); return true; }
+  if ((b = T('button[data-gnever]'))) { const r = await api.guard('dismiss', { id: b.dataset.gnever, never: true }); guardSay(r && r.msg); return true; }
+  if ((b = T('button[data-gtrust]'))) { const r = await api.guard('rule', { name: b.dataset.gtrust, list: 'trusted' }); guardSay(r && r.msg); return true; }
+  if ((b = T('button[data-grestore]'))) { const r = await api.guard('restore', { pid: +b.dataset.grestore }); guardSay(r && r.msg); return true; }
+  if ((b = T('button[data-grule]'))) { const i = document.querySelector('input[data-gname]'), n = i ? i.value.trim() : ''; if (!n) { guardSay('Введите имя процесса'); return true; } if (i) i.value = ''; const r = await api.guard('rule', { name: n, list: b.dataset.grule || null }); guardSay(r && r.msg); return true; }
+  if ((b = T('button[data-gkeysave]'))) { const i = document.querySelector('input[data-gkeyin]'), k = i ? i.value : ''; if (i) i.value = ''; if (document.activeElement) document.activeElement.blur(); const r = await api.guard('key-set', { key: k }); guardSay(r && r.msg); return true; }
+  if ((b = T('button[data-gkeytest]'))) { b.disabled = true; b.textContent = 'Проверяю…'; const r = await api.guard('key-test', {}); guardSay(r && r.msg); return true; }
+  if (T('button[data-gkeyclear]')) { const r = await api.guard('key-clear', {}); guardSay(r && r.msg); return true; }
+  return false;
+}
 const STATUS = ['Всё в порядке', 'Повышенная нагрузка', 'Перегрузка'];
 
+// The panel is rebuilt on every update: blocks above the one being read grow and shrink. The block under the mouse
+// (or the first visible one) is held in place by correcting the scroll position.
+let mouseY = null;
+document.addEventListener('mousemove', e => { mouseY = e.clientY; });
+document.addEventListener('mouseleave', () => { mouseY = null; });
+const anchorsOf = sc => { const n = {}; return [...sc.querySelectorAll('h4, details[data-k], .ss, .p')].map(el => {
+  const k = el.dataset.k || el.tagName + ' ' + ((el.querySelector('[data-port],[data-pid]') || {}).outerHTML || (el.querySelector('.nm') || el).textContent).replace(/\d+/g, '');
+  n[k] = (n[k] || 0) + 1; return { el, key: k + '#' + n[k] };
+}); };
+function takeAnchor(sc) {
+  if (!sc.scrollTop && mouseY == null) return null;
+  const box = sc.getBoundingClientRect(), y = mouseY != null && mouseY > box.top ? mouseY : box.top + 1;
+  // innermost block at that height: later entries are nested in or below earlier ones
+  const hit = anchorsOf(sc).filter(a => { const r = a.el.getBoundingClientRect(); return r.height && r.top <= y && r.bottom > y; }).pop();
+  return hit ? { key: hit.key, at: hit.el.getBoundingClientRect().top } : null;
+}
+function keepAnchor(sc, anchor) {
+  const a = anchorsOf(sc).find(x => x.key === anchor.key);
+  if (a) sc.scrollTop += a.el.getBoundingClientRect().top - anchor.at;
+}
 function render(d) {
   lastD = d;
   if (view === 'panel' && document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;   // don't wipe a key being typed
@@ -647,7 +745,7 @@ function render(d) {
     const pd = posOf(avgOf('rx')), pu = posOf(avgOf('tx'));
     const ind = sv ? `<div class="res" data-dismiss="1">${sv.html}</div>` : gStyle === 'graph' ? graphSvg() : gStyle === 'bars' ? barsSvg(prevBD, prevBU) : gStyle === 'meter' ? meterHtml(prevBD, prevBU) : gStyle === 'duo' ? duoSvg(prevD, prevU) : dialSvg(prevD, prevU);
     $('#w').className = 'card l' + level;
-    $('#wtop').innerHTML = `<div class="hd"><span class="dot"></span>PC Monitor<span class="ver">v${esc(d.version || '')}</span><small>${level ? esc(worst.name) + ' ' + worst.v.toFixed(0) + '%' : 'ОК'}</small></div>${m}${speedRow(s, io)}${ind}${netControls(st)}${focusStrip(d.focus)}`;
+    $('#wtop').innerHTML = `<div class="hd"><span class="dot"></span>PC Monitor<span class="ver">v${esc(d.version || '')}</span><small>${level ? esc(worst.name) + ' ' + worst.v.toFixed(0) + '%' : 'ОК'}</small></div>${m}${guardStrip(d.guard, d.agent)}${speedRow(s, io)}${ind}${netControls(st)}${focusStrip(d.focus)}`;
     updateScan(d);
     const anim = (el, fn) => { if (el) { el.getBoundingClientRect(); fn(el); } };   // reflow first so the CSS transition runs from the previous value
     if (sv) { anim($('#sd'), e => { e.style.transform = `rotate(${sv.tgtD}deg)`; }); anim($('#su'), e => { e.style.transform = `rotate(${sv.tgtU}deg)`; }); prevSD = sv.tgtD; prevSU = sv.tgtU; }
@@ -663,7 +761,7 @@ function render(d) {
   const sus = a ? a.suspects : [];
   const proc = (p, k) => `<div class="p"><span class="nm">${esc(p.name)}<small>${p.pid} · ${fmtAge(p.ageMin)}</small></span><span class="chip">${p.cat}</span>${p.flags.map(f => `<span class="flag">${esc(f)}</span>`).join('')}<span class="v">${fmtMem(p.memMB)} · ${p.cpu}%</span><button data-pid="${p.pid}" data-name="${esc(p.name)}" data-mem="${p.memMB}" data-proj="${esc(p.project || '')}">✕</button></div>`;
   const open = new Set([...document.querySelectorAll('details[open]')].map(x => x.dataset.k));
-  const sc = $('.scroll'), top = sc ? sc.scrollTop : 0;
+  const sc = $('.scroll'), top = sc ? sc.scrollTop : 0, anchor = sc && takeAnchor(sc);
   const fd = document.querySelector('details[data-k="focus"]'); if (fd) fzOpen = fd.open;
   const keep = {}; document.querySelectorAll('input[data-fi]').forEach(i => { keep[i.dataset.fi] = i.value; });   // typed-but-not-added text survives a refresh
   $('#app').innerHTML = `<div class="card l${level}"><div class="hd"><span class="dot"></span>PC Monitor<small style="margin:0 auto 0 6px">v${esc(d.version || '')}${d.update ? ` <button class="ic on" data-upd="1" title="Открыть страницу релиза в браузере">доступна ${esc(d.update)}</button>` : ''}</small><span class="x" id="x">✕</span></div>
@@ -671,6 +769,7 @@ function render(d) {
   <div class="grid">${m}</div>
   <div class="net"><span>↓ <em>${fmtB(s.rx)}</em></span><span>↑ <em>${fmtB(s.tx)}</em></span></div>
   <div class="scroll">${focusBlock(d.focus, open)}${!a ? '<div class="empty">Сканирую процессы…</div>' : `
+    ${guardBlock(d.guard, d.agent, open)}
     ${sus.length ? `<h4>Подозрительные (${sus.length})</h4><div class="grp sus">${sus.map(proc).join('')}</div>` : ''}
     ${histBlock(c.history, open.has('hist'))}
     ${disksBlock(s)}${procIoBlock(d.procio)}
@@ -687,7 +786,7 @@ function render(d) {
     ${a.sessions.length ? `<h4>LLM-сессии (CLI)</h4><div class="grp">${a.sessions.map(x => `<div class="ss"><span class="${x.active ? 'on' : 'off'}"></span><span class="nm" title="${esc(x.cwd)}">${esc(x.name)}<small style="color:var(--mut);margin-left:4px">${esc(x.tool || '')}</small></span><span class="v">${x.active ? 'активна' : fmtAge(Math.round((Date.now() - x.last) / 60000)) + ' назад'}</span></div>`).join('')}</div>` : ''}`}
   ${focusSettings(d.focus, open)}</div></div>`;
   document.querySelectorAll('input[data-fi]').forEach(i => { if (keep[i.dataset.fi] != null && i.dataset.fi !== 'edit' && i.dataset.fi !== 'editmin') i.value = keep[i.dataset.fi]; });
-  const ns = $('.scroll'); if (ns) ns.scrollTop = top;
+  const ns = $('.scroll'); if (ns) { ns.scrollTop = top; if (anchor) keepAnchor(ns, anchor); }
   const hd = document.querySelector('details[data-k="hist"]'); if (hd && hd.open) histFetch(false);
   const tp = $('#histTip'); if (tp && !document.querySelector('svg.hg:hover')) tp.style.display = 'none';
   $('#x').onclick = () => api.closePanel();
@@ -696,10 +795,10 @@ function render(d) {
 if (view === 'widget') {
   buildWidget();
   document.addEventListener('contextmenu', e => { e.preventDefault(); api.widgetMenu(); });
-  document.addEventListener('dblclick', e => { if (!e.target.closest('.ctl, .srcsw, .res, .scan, .fz button')) api.openPanel(); });
+  document.addEventListener('dblclick', e => { if (!e.target.closest('.ctl, .srcsw, .res, .scan, .fz button, .gs')) api.openPanel(); });
   // drag the widget by any point (JS-based so right-click and double-click keep working)
   let dragging = false;
-  document.addEventListener('pointerdown', e => { if (e.button !== 0 || e.target.closest('.ctl, .srcsw, .res, .scan, .fz button')) return; dragging = true; document.body.setPointerCapture(e.pointerId); api.drag('start', e.screenX, e.screenY); });
+  document.addEventListener('pointerdown', e => { if (e.button !== 0 || e.target.closest('.ctl, .srcsw, .res, .scan, .fz button, .gs')) return; dragging = true; document.body.setPointerCapture(e.pointerId); api.drag('start', e.screenX, e.screenY); });
   document.addEventListener('pointermove', e => { if (dragging) api.drag('move', e.screenX, e.screenY); });
   const end = e => { if (dragging) { dragging = false; api.drag('end', e.screenX, e.screenY); } };
   document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
@@ -780,6 +879,7 @@ async function focusClick(e) {
 }
 document.addEventListener('click', async e => {
   if (await focusClick(e)) return;
+  if (await guardClick(e)) return;
   if (e.target.closest('button[data-speed]')) { api.speedStart(); return; }
   if (e.target.closest('button[data-report]')) { reportOpen = !reportOpen; if (reportOpen) dismissedAt = 0; if (lastD) render(lastD); return; }
   if (e.target.closest('[data-dismiss]')) { const st = lastD && lastD.speedtest; if (st && !st.running) { dismissedAt = st.result ? st.result.at : 0; reportOpen = false; if (lastD) render(lastD); } return; }
